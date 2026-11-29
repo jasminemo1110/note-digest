@@ -2,6 +2,8 @@ import { canCollectSelection, escapeMarkdown, type SelectionSnapshot } from './c
 import { claudianTitle } from './claudian-title';
 import { cursorInsertionTarget, insertionTarget, markdownBody, markdownStructure, outsideObsidianBlocks, parseMarkdown } from './markdown-source';
 import { generatedWordNoteBody } from './word-vocabulary';
+import { insertWordNoteCalloutMarkup, wordNoteCallouts } from './word-note-callouts';
+import type { List, Nodes, Root } from 'mdast';
 
 export const CLAUDIAN_VIEW = 'claudian-view';
 const saveButtonClass = 'note-digest-save-claudian';
@@ -88,7 +90,7 @@ export function watchClaudian(root: HTMLElement, save: (message: HTMLElement, mo
       button.type = 'button';
       button.className = saveButtonClass;
       button.textContent = label;
-      button.title = '在普通笔记中选句或放置光标。打开 Note Digest 词卡时保存到该笔记末尾。';
+      button.title = '在笔记中选中例句或放置光标后保存。词卡没有选定位置时存到笔记末尾。';
       button.onmousedown = event => event.preventDefault();
       button.onclick = event => {
         event.stopPropagation();
@@ -190,10 +192,13 @@ export function appendClaudianCalloutToWordNote(current: string, note: ClaudianN
   const newline = current.includes('\r\n') ? '\r\n' : '\n';
   const {label, header, body, block} = formatClaudianCallout(note, '', newline);
   const tree = parseMarkdown(source);
+  if (wordNoteCallouts(source).some(saved => matchesCallout(saved.block, header, body, newline))) {
+    throw new Error(`当前词卡已保存相同${label}。`);
+  }
   for (const node of tree.children) {
     if (node.type !== 'blockquote' || !node.position) continue;
     const saved = source.slice(node.position.start.offset, node.position.end.offset);
-    if (saved.startsWith(header) && saved.slice(saved.indexOf(newline) + newline.length) === body) {
+    if (matchesCallout(saved, header, body, newline)) {
       throw new Error(`当前词卡已保存相同${label}。`);
     }
   }
@@ -206,4 +211,71 @@ export function appendClaudianCalloutToWordNote(current: string, note: ClaudianN
     throw new Error('当前词卡的 Markdown 结构无法在末尾安全添加批注。');
   }
   return current + suffix;
+}
+
+function matchesCallout(saved: string, header: string, body: string, newline: string): boolean {
+  const firstBreak = saved.indexOf(newline);
+  return saved.startsWith(header) && firstBreak >= 0 && saved.slice(firstBreak + newline.length) === body;
+}
+
+function wordNoteTarget(source: string, tree: Root, from: number, to: number) {
+  const contains = (node: Nodes) =>
+    node.position && node.position.start.offset! <= from && node.position.end.offset! >= to;
+  const listTarget = (list: List): {offset: number; indent: string} | undefined => {
+    const item = list.children.find(contains);
+    if (!item) return;
+    const paragraph = item.children[0];
+    const itemStart = item.position?.start.offset;
+    if (itemStart === undefined || paragraph?.type !== 'paragraph' || !paragraph.position) return;
+    if (paragraph.position.end.offset! < to) {
+      const nested = item.children.find(node => node.type === 'list' && contains(node));
+      return nested?.type === 'list' ? listTarget(nested) : undefined;
+    }
+    const lineStart = source.lastIndexOf('\n', itemStart - 1) + 1;
+    const marker = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(source.slice(lineStart));
+    if (marker) return {offset: paragraph.position.end.offset!, indent: ' '.repeat(marker[0].length)};
+  };
+  const node = tree.children.find(contains);
+  if (!node?.position) return;
+  if (node.type === 'list') return listTarget(node);
+  if (node.type === 'paragraph' || node.type === 'heading' ||
+      (node.type === 'blockquote' && !/^>\s*\[!/.test(source.slice(node.position.start.offset)))) {
+    return {offset: node.position.end.offset!, indent: ''};
+  }
+}
+
+export function insertClaudianCalloutInWordNote(current: string, position: ClaudianCalloutPosition, note: ClaudianNote): string {
+  const source = generatedWordNoteBody(current);
+  if (source === undefined) throw new Error('无法确认当前笔记是 Note Digest 生成的词卡。');
+  const cursor = 'offset' in position;
+  if (current !== position.source || (!cursor && !canCollectSelection(position))) {
+    throw new Error('词卡内容或选区已变化，请重新选择位置。');
+  }
+  const bodyStart = current.length - source.length;
+  const from = (cursor ? position.offset : position.start) - bodyStart;
+  const to = cursor ? from : position.end - bodyStart;
+  const tree = parseMarkdown(source);
+  const blank = cursor ? cursorInsertionTarget(current, position.offset) : undefined;
+  const newline = current.includes('\r\n') ? '\r\n' : '\n';
+  const selectedTarget = blank && 'blankLine' in blank && blank.blankLine
+    ? {offset: blank.offset - bodyStart - newline.length, indent: ''}
+    : wordNoteTarget(source, tree, from, to);
+  if (!selectedTarget) throw new Error('请选择一个段落、一条例句，或在词卡正文中放置光标。');
+  const lineEnd = source.indexOf('\n', selectedTarget.offset);
+  const offset = lineEnd === -1 ? source.length : lineEnd - Number(source[lineEnd - 1] === '\r');
+  // Only attach inside a generated record when its matching end is still present.
+  const boundaries = [...source.matchAll(/^<!-- note-digest:record(-end)?:([a-zA-Z0-9-]+) -->\r?$/gm)];
+  const preceding = boundaries.findLastIndex(boundary => boundary.index < offset);
+  const record = boundaries[preceding];
+  if (record && !record[1] && (boundaries[preceding + 1]?.[1] !== '-end' || boundaries[preceding + 1][2] !== record[2])) {
+    throw new Error('这张旧卡片的边界不完整，请在卡片外选位置。');
+  }
+  const {label, header, body, block} = formatClaudianCallout(note, cursor ? '' : position.text, newline);
+  let after = 0;
+  for (const saved of wordNoteCallouts(source.slice(offset))) {
+    if (saved.start !== after) break;
+    if (matchesCallout(saved.block, header, body, newline)) throw new Error(`这个位置已保存相同${label}。`);
+    after = saved.end;
+  }
+  return current.slice(0, bodyStart) + insertWordNoteCalloutMarkup(source, tree, offset, selectedTarget.indent, block, newline);
 }

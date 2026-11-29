@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { appendClaudianCalloutToWordNote, insertClaudianCallout, readClaudianNote, watchClaudian } from '../src/claudian-callout';
+import { appendClaudianCalloutToWordNote, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianNote, watchClaudian } from '../src/claudian-callout';
 import { claudianTitle } from '../src/claudian-title';
 import { snapshot } from '../src/core';
+import { separateWordNoteCallouts } from '../src/word-note-callouts';
+import { parseMarkdown } from '../src/markdown-source';
 
 const exchange = {question: 'A 和 B 都对应 consider 吗？', answer: '**是的。**\n\n- A 是名词短语。\n- B 是从句。'};
 
@@ -99,6 +101,43 @@ test('appending to a word note requires its generated header and a valid Markdow
     const unclosed = `${wordNote}\n\n${openBlock}\n`;
     assert.throws(() => appendClaudianCalloutToWordNote(unclosed, exchange), /无法在末尾安全添加/);
   }
+});
+
+test('a selected word-note example gets the callout in its exact list item, including repeated and nested examples', () => {
+  const path = 'Digest/单词学习/appeal.md';
+  const phrase = 'They filed an appeal against the ruling\\.';
+  const source = ['---', 'digest_word: "appeal"', '---', `<!-- note-digest:word-note:${'d'.repeat(64)} -->`,
+    '# appeal', '', '<!-- note-digest:record:word-1 -->', '#### appeal', '',
+    `- **First** — ${phrase}`, '- One meaning', `  - **Third** — ${phrase}`, '- Last usage', '',
+    '<!-- note-digest:record-end:word-1 -->', ''].join('\r\n');
+  const selected = snapshot(path, source, phrase, source.lastIndexOf(phrase));
+  const updated = insertClaudianCalloutInWordNote(source, selected, exchange);
+  assert.match(updated, /Third[^\r\n]*\r\n {4}<!-- note-digest:claudian-inline -->\r\n {4}> \[!question\]- /);
+  assert.ok(!updated.includes(`First** — ${phrase}\r\n  <!--`));
+  assert.equal(separateWordNoteCallouts(updated).text, source);
+  const currentSelection = snapshot(path, updated, phrase, selected.start);
+  assert.throws(() => insertClaudianCalloutInWordNote(updated, currentSelection, exchange), /已保存相同问答/);
+  assert.throws(() => appendClaudianCalloutToWordNote(updated, exchange), /已保存相同问答/);
+  const another = insertClaudianCalloutInWordNote(updated, currentSelection, {answer:'另一条回答。'});
+  assert.equal(separateWordNoteCallouts(another).callouts.length, 2);
+  assert.throws(() => insertClaudianCalloutInWordNote(updated, selected, exchange), /已变化/);
+});
+
+test('word note cursors can place a callout after a quotation or in a gap and unsafe selections are rejected', () => {
+  const path = 'Digest/单词学习/appeal.md';
+  const source = `<!-- note-digest:word-note:${'e'.repeat(64)} -->\n# appeal\n\n> An example.\n\nAnother paragraph.\n\n- One\n- Two\n\n\`\`\`\nCode\n\`\`\`\n`;
+  const quote = insertClaudianCalloutInWordNote(source, {path, source, offset: source.indexOf('example')}, exchange);
+  assert.match(quote, /An example\.\n<!-- note-digest:claudian-inline -->\n> \[!question\]- /);
+  const gap = insertClaudianCalloutInWordNote(source, {path, source, offset: source.indexOf('\n\n- One') + 1}, exchange);
+  const tree = parseMarkdown(gap);
+  const block = tree.children.findIndex(node => node.type === 'blockquote' && node.children.some(child =>
+    child.type === 'paragraph' && child.children.some(part => part.type === 'text' && part.value.startsWith('[!question]- '))));
+  assert.equal(tree.children[block - 2]?.type, 'paragraph');
+  assert.equal(tree.children[block + 2]?.type, 'list');
+  assert.throws(() => insertClaudianCalloutInWordNote(source, snapshot(path, source, 'One\n- Two'), exchange), /请选择/);
+  assert.throws(() => insertClaudianCalloutInWordNote(source, {path, source, offset: source.indexOf('Code')}, exchange), /请选择/);
+  const legacy = source + '\n<!-- note-digest:record:old -->\n\nLegacy card without an end marker.';
+  assert.throws(() => insertClaudianCalloutInWordNote(legacy, snapshot(path, legacy, 'Legacy card'), exchange), /旧卡片的边界不完整/);
 });
 
 test('titles use the vocabulary, comparison, or sentence structure in the saved chat', () => {

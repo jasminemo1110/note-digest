@@ -76,7 +76,7 @@ function normalized(text: string): string {
   return text.replace(/[ \t\r\n]+/g, ' ');
 }
 
-/** Map a visible text offset back to a source offset, including a collapsed newline/indent. */
+/** Map a visible offset back through Markdown escapes and collapsed whitespace. */
 function rawPoint(source: string, node: Text, point: number): number | undefined {
   const {start, end} = range(node);
   if (point === 0) return start;
@@ -85,12 +85,11 @@ function rawPoint(source: string, node: Text, point: number): number | undefined
   if (raw === node.value) return start + point;
   const prefix = node.value.slice(0, point);
   if (!/[&\\]$/.test(prefix) && raw.startsWith(prefix)) return start + point;
-  if (normalized(raw) !== normalized(node.value)) return;
-  const length = normalized(prefix).length;
-  let count = 0;
-  for (const match of raw.matchAll(/[ \t\r\n]+|[^ \t\r\n]/g)) {
-    if (++count === length) return start + match.index + match[0].length;
-  }
+  const tokens = [...raw.matchAll(/(\\[!-\/:-@[-`{-~])|([ \t\r\n]+)|[^ \t\r\n]/g)];
+  const decoded = tokens.map(([token, escaped, whitespace]) => escaped ? escaped.slice(1) : whitespace ? ' ' : token).join('');
+  if (decoded !== normalized(node.value)) return;
+  const token = tokens[normalized(prefix).length - 1];
+  if (token) return start + token.index + token[0].length;
 }
 
 function visiblePoint(source: string, children: PhrasingContent[], point: number, edge: 'start'|'end'): number | undefined {
@@ -167,8 +166,8 @@ export function mapReadingRange(source: string, section: RenderedSection | undef
     }
     candidates = [tableCell];
   } else {
-    candidates = nodes.filter(node => contains(bounds!, range(node))).flatMap(readingBlocks)
-      .filter(node => !tag || (node.type === 'heading' ? tag === `h${node.depth}` : !/^h[1-6]$/.test(tag)));
+    candidates = nodes.flatMap(readingBlocks).filter(node => contains(bounds!, range(node)) &&
+      (!tag || (node.type === 'heading' ? tag === `h${node.depth}` : !/^h[1-6]$/.test(tag))));
   }
   candidates = candidates.filter(node => isSupported(source, node) && normalized(visibleChildren(node.children)!) === normalized(blockText));
   if (candidates.length !== 1) return;

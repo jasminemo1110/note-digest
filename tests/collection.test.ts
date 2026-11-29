@@ -4,7 +4,7 @@ import { collectionFeedback, CollectionStore, loadCollection, recordMarkdown, SI
 import { readingSnapshot, snapshot, type DigestResult } from '../src/core';
 import { articleBody, locateAnchor, LEARNING_BOUNDARY, LEARNING_HEADING } from '../src/anchors';
 import { addWordVocabulary, wordNoteBody } from '../src/word-vocabulary';
-import { appendClaudianCalloutToWordNote } from '../src/claudian-callout';
+import { appendClaudianCalloutToWordNote, insertClaudianCalloutInWordNote } from '../src/claudian-callout';
 const source = '# Article\n\nA compelling argument.\n\nA compelling story.';
 const path = 'Articles/Learning.md';
 const result: DigestResult = { translation:'有说服力的', pronunciation:'/kəmˈpelɪŋ/', meaning:'形容论点令人信服', usage:'a compelling argument\n另一个搭配', example:'It is compelling. 它令人信服。', assessment:{status:'natural', explanation:'搭配自然', correction:null} };
@@ -40,6 +40,34 @@ test('word note callouts survive a new card and removal of the original card', a
   assert.ok(updated.endsWith(callout));
   assert.ok(updated.includes(`<!-- note-digest:record:${added.record.id} -->`));
   assert.ok(!updated.includes(`<!-- note-digest:record:${original.record.id} -->`));
+});
+
+test('inline word note callouts follow unchanged examples and survive card updates and deletion', async () => {
+  const f = fixture();
+  const initial = {...result, commonUsages:[
+    {partOfSpeech:'形容词', meaning:'非常吸引人的', example:'It is a compelling story.（这是个吸引人的故事。）'},
+    {partOfSpeech:'形容词', meaning:'令人信服的', example:'There is compelling evidence.（证据令人信服。）'},
+  ]};
+  const saved = await f.store.save(select(), initial, 'word', 'note');
+  const notePath = saved.targets[0].path;
+  const {id} = saved.record;
+  let text = f.files.get(notePath)!;
+  text = insertClaudianCalloutInWordNote(text, snapshot(notePath, text, 'a compelling story'), {answer:'这是关于故事的批注。'});
+  text = insertClaudianCalloutInWordNote(text, snapshot(notePath, text, 'compelling evidence'), {answer:'这是关于证据的批注。'});
+  f.files.set(notePath, text);
+  assert.equal(await f.store.updateExplanation(select(), id, {...initial, usage:'更新后的用法'}), '已更新单词卡');
+  text = f.files.get(notePath)!;
+  assert.match(text, /a compelling story[^\n]*\n {2}<!-- note-digest:claudian-inline -->/);
+  assert.match(text, /compelling evidence[^\n]*\n {2}<!-- note-digest:claudian-inline -->/);
+  assert.equal(await f.store.updateExplanation(select(), id, {...initial, commonUsages: initial.commonUsages.slice(1)}), '已更新单词卡');
+  text = f.files.get(notePath)!;
+  assert.ok(text.indexOf('这是关于故事的批注。') > text.indexOf(`<!-- note-digest:record-end:${id} -->`));
+  assert.match(text, /compelling evidence[^\n]*\n {2}<!-- note-digest:claudian-inline -->/);
+  assert.equal((await f.store.removeNotes(id)).complete, true);
+  text = f.files.get(notePath)!;
+  assert.ok(!text.includes(`<!-- note-digest:record:${id} -->`));
+  assert.match(text, /^> 这是关于故事的批注。$/m);
+  assert.match(text, /^> 这是关于证据的批注。$/m);
 });
 
 test('expression cards keep their context and available explanation through save, reload, and undo', async () => {

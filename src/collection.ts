@@ -4,6 +4,7 @@ import { mergeCardBody } from './card-update';
 import { shortContext } from './reading-actions';
 import { articleBody, digestText, LEARNING_BOUNDARY, LEARNING_HEADING, locateAnchor, makeAnchor, normalizeCollectionRange, type Anchor } from './anchors';
 import { addWordVocabulary, EXPRESSION_NOTE_FOLDER, indexWordFamily, markWordNoteCards, WORD_NOTE_FOLDER, wordNoteBody } from './word-vocabulary';
+import { reattachWordNoteCallouts, separateWordNoteCallouts } from './word-note-callouts';
 
 export const COLLECTION_LABELS = {word: '单词', expression: '表达', quote: '金句'} as const;
 export type Kind = keyof typeof COLLECTION_LABELS;
@@ -273,7 +274,14 @@ function savedCardRange(current: string, record: LearningRecord, doc: SourceDocu
 }
 export function removeSavedRecord(current: string, record: LearningRecord, doc: SourceDocument, unchanged = false): {text: string; removed: boolean} {
   const card = savedCardRange(current, record, doc, unchanged);
-  return card ? {text: current.slice(0, card.start) + current.slice(card.end), removed: true} : {text: current, removed: false};
+  if (!card) return {text: current, removed: false};
+  const callouts = record.wordNote && ownedWordNote(current, record.wordNote)
+    ? separateWordNoteCallouts(current.slice(card.start, card.end)).callouts.map(callout => callout.block)
+    : [];
+  return {text: current.slice(0, card.start) + standaloneCallouts(callouts) + current.slice(card.end), removed: true};
+}
+function standaloneCallouts(callouts: string[]): string {
+  return callouts.length ? '\n\n' + callouts.join('\n\n') + '\n\n' : '';
 }
 function updateCard(current: string, record: LearningRecord, doc: SourceDocument, next: LearningRecord): string {
   const marker = `<!-- note-digest:record:${record.id} -->`;
@@ -305,10 +313,17 @@ function updateCard(current: string, record: LearningRecord, doc: SourceDocument
   } else {
     const offset = start + marker.length;
     const body = current.slice(offset,end);
+    const attachments = record.wordNote && ownedWordNote(current, record.wordNote)
+      ? separateWordNoteCallouts(body) : {text: body, callouts: []};
     const expected = variants(record);
     for (let index = 0; index < expected.length; index++) {
-      const merged = mergeCardBody(body,expected[index],replacement[index]);
-      if (merged !== undefined) return current.slice(0,offset) + merged + current.slice(end);
+      const merged = mergeCardBody(attachments.text,expected[index],replacement[index]);
+      if (merged === undefined) continue;
+      if (!attachments.callouts.length) return current.slice(0,offset) + merged + current.slice(end);
+      const reattached = reattachWordNoteCallouts(attachments, merged);
+      const afterRecord = end + endMarker.length;
+      return current.slice(0,offset) + reattached.text + current.slice(end,afterRecord) +
+        standaloneCallouts(reattached.detached) + current.slice(afterRecord);
     }
   }
   throw new Error('生成内容曾被手工修改，或无法确认备注位置，已保留原卡。');

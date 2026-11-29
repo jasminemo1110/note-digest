@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {articleRange, sidebarSelection, readingShortcut, shortContext} from '../src/reading-actions';
 import {makeAnchor} from '../src/anchors';
+import {readingSnapshot} from '../src/core';
 
 test('article context uses the actual occurrence in its cell and excludes adjacent cells', () => {
   const {document} = new JSDOM('<main><table><tr><td>Other confirmation</td><td><strong>Hotel:</strong> Received the confirmation email.</td></tr></table></main>').window;
@@ -16,6 +17,23 @@ test('article context uses the actual occurrence in its cell and excludes adjace
   assert.equal(captured.block, cell);
   assert.equal(captured.context.text, 'Hotel: Received the confirmation email.');
   assert.equal(captured.context.offset, captured.context.text.indexOf('confirmation'));
+});
+
+test('a rendered word-note list selection excludes the callout and maps to the escaped source sentence', () => {
+  const sentence = 'They filed an appeal against the ruling.';
+  const translation = '（他们对该裁决提出上诉。）';
+  const {document} = new JSDOM(`<main><ul><li><strong>上诉</strong> — ${sentence}${translation}<div class="callout">Earlier answer</div></li></ul></main>`).window;
+  const target = document.querySelector('strong')!.nextSibling!;
+  const range = document.createRange();
+  range.setStart(target, 3);
+  range.setEnd(target, 3 + sentence.length);
+  const capture = articleRange(range, document.querySelector('main')!, sentence, true);
+  assert.equal(capture.text, `上诉 — ${sentence}${translation}`);
+  const source = '- Another usage\n- **上诉** — They filed an appeal against the ruling\\.' + translation + '\n- Another meaning';
+  const path = 'Digest/单词学习/appeal.md';
+  const selection = readingSnapshot(path, source, sentence, {section: {lineStart:1, lineEnd:1, text:source},
+    paragraph:capture.text, offset:capture.offset, tag:'li'});
+  assert.equal(source.slice(selection.start, selection.end), sentence.replace('.', '\\.'));
 });
 
 test('display context stays in selected paragraph and includes at most two nearby sentences',()=>{

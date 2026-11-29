@@ -14,7 +14,7 @@ function selectionElement(node: Node): Element | null {
 }
 
 /** Read context before changing focus. A selection in one cell stays within that cell. */
-export function articleRange(range: Range, content: HTMLElement, text: string) {
+export function articleRange(range: Range, content: HTMLElement, text: string, listItemTextOnly = false) {
   const blockAt = (node: Node) => {
     const element = selectionElement(node);
     return element?.closest<HTMLElement>('td, th') ?? element?.closest<HTMLElement>(
@@ -28,7 +28,14 @@ export function articleRange(range: Range, content: HTMLElement, text: string) {
     const edge = range.cloneRange();
     edge.selectNodeContents(block);
     if (before) edge.setEnd(range.startContainer, range.startOffset);
-    else edge.setStart(range.endContainer, range.endOffset);
+    else {
+      edge.setStart(range.endContainer, range.endOffset);
+      const element = listItemTextOnly ? selectionElement(block) : null;
+      if (element?.localName === 'li') {
+        const nested = Array.from(element.children).find(child => child.matches('ol, ul, blockquote, .callout'));
+        if (nested) edge.setEndBefore(nested);
+      }
+    }
     return edge.toString();
   };
   const prefix = readEdge(start ?? range.startContainer, true);

@@ -12,7 +12,7 @@ import { articleBody, locateAnchor, SECTION_TRANSLATION_CALLOUT, SUMMARY_CALLOUT
 import type { DigestResult } from './core';
 import { articleRange, isSelectionControl, readingShortcut, sidebarSelection } from './reading-actions';
 import type { RenderedSection, TableCellPosition } from './markdown-source';
-import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, readClaudianNote, watchClaudian, type ClaudianCalloutPosition, type ClaudianSaveMode } from './claudian-callout';
+import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianNote, watchClaudian, type ClaudianCalloutPosition, type ClaudianSaveMode } from './claudian-callout';
 import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { ResultCache } from './result-cache';
 import { changeSectionTranslation } from './section-translation';
@@ -255,10 +255,19 @@ export default class NoteDigestPlugin extends Plugin {
     const file = view?.file;
     if (!view || !file) return;
     const editor = view.getMode() === 'source' ? view.editor : undefined;
-    const position = editor?.hasFocus() && !selection?.toString().trim() && !editor.getSelection() &&
-      editor.listSelections().length === 1 && !this.collection.isLearningNote(file.path)
-      ? Promise.resolve({path: file.path, source: editor.getValue(), offset: editor.posToOffset(editor.getCursor())})
-      : this.readArticleSelection(selection, view).catch(() => undefined);
+    const wordNote = this.collection.isWordNote(file.path);
+    if (wordNote && !editor?.hasFocus() && this.articleViewForSelection(selection) !== view) {
+      if (this.calloutSource?.file === file) this.calloutSource = undefined;
+      return;
+    }
+    const focusedEditor = editor?.hasFocus() ? editor : undefined;
+    const singleCursor = focusedEditor?.listSelections().length === 1;
+    let position: Promise<ClaudianCalloutPosition | undefined>;
+    if (wordNote && focusedEditor && !singleCursor) position = Promise.resolve(undefined);
+    else if (focusedEditor && singleCursor && !selection?.toString().trim() && !focusedEditor.getSelection() &&
+        (wordNote || !this.collection.isLearningNote(file.path))) {
+      position = Promise.resolve({path: file.path, source: focusedEditor.getValue(), offset: focusedEditor.posToOffset(focusedEditor.getCursor())});
+    } else position = this.readArticleSelection(selection, view, false, wordNote).catch(() => undefined);
     this.calloutSource = {view, file, position};
   }
   private async saveClaudianCallout(view: object, message: HTMLElement, mode: ClaudianSaveMode): Promise<void> {
@@ -271,26 +280,39 @@ export default class NoteDigestPlugin extends Plugin {
       if (!note) throw new Error(mode === 'exchange'
         ? '无法读取这轮完整问答。请确认回复已完成，并在对话中显示对应提问。'
         : '无法读取这条答案。请确认回复已完成。');
-      if (activeFile && this.collection.isWordNote(activeFile.path)) {
-        const path = activeFile.path;
-        await this.storage.update(path, current => {
-          if (this.stopped || activeFile.path !== path || this.app.workspace.getActiveFile() !== activeFile) {
-            throw new Error('目标词卡已切换，请重新打开要保存的词卡。');
-          }
-          if (current === null) throw new Error('目标词卡已不存在。');
-          return appendClaudianCalloutToWordNote(current, note);
-        });
-        new Notice(`已将折叠${label}保存到「${activeFile.basename}」笔记末尾。`);
-        return;
-      }
-      // The sidebar may take focus before save, so keep the last position captured in the article.
+      const wordNote = activeFile && this.collection.isWordNote(activeFile.path);
+      // The sidebar may take focus before save, so keep the last position captured in the note.
       const live = window.getSelection();
       const selectionView = this.articleViewForSelection(live);
       const focused = document.activeElement;
       const editorView = focused?.closest('.cm-content') ? this.articleViewContaining(focused) : undefined;
-      if (selectionView) this.setCalloutSource(selectionView, live);
-      else if (editorView?.getMode() === 'source' && editorView.editor.hasFocus()) this.setCalloutSource(editorView, live);
+      if (selectionView && (!wordNote || selectionView.file === activeFile)) this.setCalloutSource(selectionView, live);
+      else if (editorView?.getMode() === 'source' && editorView.editor.hasFocus() &&
+          (!wordNote || (editorView.file === activeFile && editorView.editor.getSelection()))) {
+        this.setCalloutSource(editorView, live);
+      }
       const anchor = this.calloutSource;
+      if (wordNote) {
+        const target = anchor?.file === activeFile ? anchor : undefined;
+        const path = activeFile.path;
+        const position = await target?.position;
+        if (target && (!position || ('text' in position && !canCollectSelection(position)))) {
+          throw new Error('无法确认词卡上的位置，请重新选中例句或放置光标。');
+        }
+        await this.storage.update(path, current => {
+          if (this.stopped || activeFile.path !== path || this.app.workspace.getActiveFile() !== activeFile) {
+            throw new Error('目标词卡已切换，请重新打开要保存的词卡。');
+          }
+          if (target && (this.calloutSource !== target || target.view.file !== activeFile || position?.path !== path ||
+              ('offset' in position && target.view.getMode() !== 'source'))) {
+            throw new Error('词卡上的批注位置已变化，请重新选择。');
+          }
+          if (current === null) throw new Error('目标词卡已不存在。');
+          return position ? insertClaudianCalloutInWordNote(current, position, note) : appendClaudianCalloutToWordNote(current, note);
+        });
+        new Notice(`已将折叠${label}保存到「${activeFile.basename}」${position ? '选定位置' : '笔记末尾'}。`);
+        return;
+      }
       const locate = '请先在原文中选中一句话，或在编辑模式放置光标。';
       if (!anchor) throw new Error(locate);
       const position = await anchor.position;
@@ -508,17 +530,19 @@ export default class NoteDigestPlugin extends Plugin {
       (view): view is MarkdownView => view instanceof MarkdownView && nodes.every(node => view.contentEl.contains(node)),
     );
   }
-  private async readArticleSelection(selection = window.getSelection(), sourceView?: MarkdownView, forLookup = false): Promise<SelectionSnapshot> {
+  private async readArticleSelection(selection = window.getSelection(), sourceView?: MarkdownView, forLookup = false, allowWordNote = false): Promise<SelectionSnapshot> {
     const selectionView = this.articleViewForSelection(selection);
     const view = sourceView ?? selectionView ?? this.app.workspace.getActiveViewOfType(MarkdownView);
     if (!view?.file) throw new Error('请在 Markdown 文章或侧栏中选择英文。');
     const file = view.file;
     const path = file.path;
-    if (this.collection.isLearningNote(path)) throw new Error('请从原文章选择内容。');
+    if (this.collection.isLearningNote(path) && !(allowWordNote && this.collection.isWordNote(path))) {
+      throw new Error('请从原文章选择内容。');
+    }
     const domText = selection?.toString() ?? '';
     if (domText.trim() && selectionView !== view) throw new Error('请在同一个侧栏视图或 Markdown 原文中选择英文。');
     const nativeRange = selectionView === view && selection?.rangeCount === 1 ? selection.getRangeAt(0) : undefined;
-    const capture = nativeRange && articleRange(nativeRange, view.contentEl, domText);
+    const capture = nativeRange && articleRange(nativeRange, view.contentEl, domText, allowWordNote);
     const block = capture?.block;
     const generated = `[data-callout="${SUMMARY_CALLOUT}"], [data-callout="${SECTION_TRANSLATION_CALLOUT}"]`;
     if (nativeRange && [...view.contentEl.querySelectorAll(generated)].some(el => nativeRange.intersectsNode(el))) {
@@ -578,7 +602,11 @@ export default class NoteDigestPlugin extends Plugin {
     if (checkedSection && checkedSection.lineStart >= articleBody(body).split('\n').length) {
       throw new Error('请从原文章选择内容，不要收藏生成的学习区。');
     }
-    return readingSnapshot(path, body, domText, rendered, capture.context, forLookup);
+    const result = readingSnapshot(path, body, domText, rendered, capture.context, forLookup);
+    // A rendered example can hide Markdown escapes in the selected sentence.
+    return allowWordNote && !result.readOnly
+      ? snapshot(path, body, body.slice(result.start, result.end), result.start)
+      : result;
   }
   private async latestSelection(fallback?: DigestSelection, forLookup = false): Promise<DigestSelection> {
     const live = window.getSelection();
