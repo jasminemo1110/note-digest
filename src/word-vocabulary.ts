@@ -8,6 +8,11 @@ export function wordNoteBody(note: string): string {
   return note.slice(frontmatterEnd(note));
 }
 
+export function generatedWordNoteBody(note: string): string | undefined {
+  const body = wordNoteBody(note);
+  return /^<!-- note-digest:word-note:[0-9a-f]{64} -->\r?\n/.test(body) ? body : undefined;
+}
+
 export function addWordVocabulary(note: string, word: string, senses: DictionarySense[] = [], pronunciation?: string | null,
   contextualMeaning?: string): string {
   const labels = senses.map(sense => senses.some(other => other !== sense && other.partOfSpeech === sense.partOfSpeech)
@@ -44,8 +49,8 @@ export function markWordNoteCards(note: string, hasCards: boolean): string {
 }
 
 function wordFamilyFromCards(note: string): WordFamilyEntry[] {
-  const body = wordNoteBody(note);
-  if (!/^<!-- note-digest:word-note:[0-9a-f]{64} -->\r?\n/.test(body)) return [];
+  const body = generatedWordNoteBody(note);
+  if (body === undefined) return [];
   const cards = body.matchAll(/^<!-- note-digest:record:([a-zA-Z0-9-]+) -->\r?\n([\s\S]*?)^<!-- note-digest:record-end:\1 -->\r?$/gm);
   const entries = new Map<string, WordFamilyEntry>();
   for (const [, , card] of [...cards].reverse()) {

@@ -119,7 +119,7 @@ function isSupported(source: string, block: ReadingBlock): boolean {
     visibleChildren(block.children) !== undefined;
 }
 
-function outsideObsidianBlocks(source: string, offset: number): boolean {
+export function outsideObsidianBlocks(source: string, offset: number): boolean {
   const before = source.slice(0, offset);
   return (before.match(/%%/g)?.length ?? 0) % 2 === 0 &&
     (before.match(/^ {0,3}\$\$[ \t]*\r?$/gm)?.length ?? 0) % 2 === 0;

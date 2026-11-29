@@ -418,9 +418,12 @@ export class CollectionStore {
       : record.active && record.savedTo.length > 0))) : [];
   }
   notePathFor(path: string): string | undefined { return this.data.documents.find(doc => doc.path === path)?.notePath; }
-  isLearningNote(path: string): boolean {
-    return path === SIDEBAR_NOTE_PATH || path.startsWith(WORD_NOTE_FOLDER) || path.startsWith(EXPRESSION_NOTE_FOLDER) || this.data.documents.some(doc => doc.notePath === path) ||
+  isWordNote(path: string): boolean {
+    return path.startsWith(WORD_NOTE_FOLDER) || path.startsWith(EXPRESSION_NOTE_FOLDER) ||
       this.data.records.some(record => record.wordNote?.path === path) || !!this.data.sidebarWords?.some(card => card.note.path === path);
+  }
+  isLearningNote(path: string): boolean {
+    return path === SIDEBAR_NOTE_PATH || this.isWordNote(path) || this.data.documents.some(doc => doc.notePath === path);
   }
   private async planWordNote(data: CollectionData, record: LearningRecord): Promise<WordNote> {
     const kind = record.kind === 'expression' ? 'expression' : 'word';

@@ -12,7 +12,7 @@ import { articleBody, locateAnchor, SECTION_TRANSLATION_CALLOUT, SUMMARY_CALLOUT
 import type { DigestResult } from './core';
 import { articleRange, isSelectionControl, readingShortcut, sidebarSelection } from './reading-actions';
 import type { RenderedSection, TableCellPosition } from './markdown-source';
-import { CLAUDIAN_VIEW, insertClaudianCallout, readClaudianNote, watchClaudian, type ClaudianCalloutPosition, type ClaudianSaveMode } from './claudian-callout';
+import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, readClaudianNote, watchClaudian, type ClaudianCalloutPosition, type ClaudianSaveMode } from './claudian-callout';
 import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { ResultCache } from './result-cache';
 import { changeSectionTranslation } from './section-translation';
@@ -266,6 +266,23 @@ export default class NoteDigestPlugin extends Plugin {
     this.calloutBusy = true;
     const label = mode === 'exchange' ? '问答' : '答案';
     try {
+      const activeFile = this.app.workspace.getActiveFile();
+      const note = readClaudianNote(view, message, mode);
+      if (!note) throw new Error(mode === 'exchange'
+        ? '无法读取这轮完整问答。请确认回复已完成，并在对话中显示对应提问。'
+        : '无法读取这条答案。请确认回复已完成。');
+      if (activeFile && this.collection.isWordNote(activeFile.path)) {
+        const path = activeFile.path;
+        await this.storage.update(path, current => {
+          if (this.stopped || activeFile.path !== path || this.app.workspace.getActiveFile() !== activeFile) {
+            throw new Error('目标词卡已切换，请重新打开要保存的词卡。');
+          }
+          if (current === null) throw new Error('目标词卡已不存在。');
+          return appendClaudianCalloutToWordNote(current, note);
+        });
+        new Notice(`已将折叠${label}保存到「${activeFile.basename}」笔记末尾。`);
+        return;
+      }
       // The sidebar may take focus before save, so keep the last position captured in the article.
       const live = window.getSelection();
       const selectionView = this.articleViewForSelection(live);
@@ -276,10 +293,6 @@ export default class NoteDigestPlugin extends Plugin {
       const anchor = this.calloutSource;
       const locate = '请先在原文中选中一句话，或在编辑模式放置光标。';
       if (!anchor) throw new Error(locate);
-      const note = readClaudianNote(view, message, mode);
-      if (!note) throw new Error(mode === 'exchange'
-        ? '无法读取这轮完整问答。请确认回复已完成，并在对话中显示对应提问。'
-        : '无法读取这条答案。请确认回复已完成。');
       const position = await anchor.position;
       if (!position || ('text' in position && !canCollectSelection(position))) throw new Error(locate);
       const cursor = 'offset' in position;

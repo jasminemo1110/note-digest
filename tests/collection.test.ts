@@ -4,6 +4,7 @@ import { collectionFeedback, CollectionStore, loadCollection, recordMarkdown, SI
 import { readingSnapshot, snapshot, type DigestResult } from '../src/core';
 import { articleBody, locateAnchor, LEARNING_BOUNDARY, LEARNING_HEADING } from '../src/anchors';
 import { addWordVocabulary, wordNoteBody } from '../src/word-vocabulary';
+import { appendClaudianCalloutToWordNote } from '../src/claudian-callout';
 const source = '# Article\n\nA compelling argument.\n\nA compelling story.';
 const path = 'Articles/Learning.md';
 const result: DigestResult = { translation:'有说服力的', pronunciation:'/kəmˈpelɪŋ/', meaning:'形容论点令人信服', usage:'a compelling argument\n另一个搭配', example:'It is compelling. 它令人信服。', assessment:{status:'natural', explanation:'搭配自然', correction:null} };
@@ -20,6 +21,27 @@ function fixture(initial?: CollectionData) {
   return {files, store, port, durable: () => durable, fail: (value: string) => failPath=value, failPersist:(value:boolean) => persistFails=value};
 }
 const select = () => snapshot(path, source, 'compelling', source.indexOf('compelling'));
+test('word note callouts survive a new card and removal of the original card', async () => {
+  const f = fixture();
+  const original = await f.store.save(select(), result, 'word', 'note');
+  const notePath = original.targets[0].path;
+  assert.ok(f.store.isWordNote(notePath));
+  assert.equal(f.store.isWordNote(path), false);
+  const before = f.files.get(notePath)!;
+  const withCallout = appendClaudianCalloutToWordNote(before, {answer: 'Compelling 可以直接修饰 story。'});
+  const callout = withCallout.slice(before.length);
+  f.files.set(notePath, withCallout);
+
+  const next = snapshot(path, source, 'compelling', source.lastIndexOf('compelling'));
+  const added = await f.store.save(next, result, 'word', 'note');
+  assert.ok(added.targets[0].ok);
+  assert.equal((await f.store.removeNotes(original.record.id)).complete, true);
+  const updated = f.files.get(notePath)!;
+  assert.ok(updated.endsWith(callout));
+  assert.ok(updated.includes(`<!-- note-digest:record:${added.record.id} -->`));
+  assert.ok(!updated.includes(`<!-- note-digest:record:${original.record.id} -->`));
+});
+
 test('expression cards keep their context and available explanation through save, reload, and undo', async () => {
   const f = fixture();
   const phrase = snapshot(path, source, 'compelling argument');

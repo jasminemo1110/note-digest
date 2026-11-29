@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { insertClaudianCallout, readClaudianNote, watchClaudian } from '../src/claudian-callout';
+import { appendClaudianCalloutToWordNote, insertClaudianCallout, readClaudianNote, watchClaudian } from '../src/claudian-callout';
 import { claudianTitle } from '../src/claudian-title';
 import { snapshot } from '../src/core';
 
@@ -67,6 +67,37 @@ test('a blank line inside Markdown syntax, Obsidian blocks, or a learning sectio
     const offset = marked.indexOf('|');
     const source = marked.replace('|', '');
     assert.throws(() => insertClaudianCallout(source, {path: 'Article.md', source, offset}, exchange), /普通正文段落或段间空行/);
+  }
+});
+
+test('both save modes append to a generated word note and detect duplicates anywhere in the note', () => {
+  const source = [
+    '---', 'digest_word: "appeal"', '---',
+    `<!-- note-digest:word-note:${'a'.repeat(64)} -->`, '# appeal', '',
+    '<!-- note-digest:group:word -->', '### 单词', '',
+    '<!-- note-digest:record:word-1 -->', '#### appeal', '', '- They filed an appeal.',
+    '<!-- note-digest:record-end:word-1 -->', '', '<!-- note-digest:end:word -->', '', '手写笔记。', '',
+  ].join('\r\n');
+  const saved = appendClaudianCalloutToWordNote(source, exchange);
+  assert.ok(saved.startsWith(source + '\r\n> [!question]- '));
+  assert.ok(saved.includes('\r\n> **我的提问**\r\n'));
+  assert.ok(saved.endsWith('\r\n> - B 是从句。\r\n'));
+
+  const answer = {answer: exchange.answer};
+  const both = appendClaudianCalloutToWordNote(saved, answer);
+  assert.ok(both.startsWith(saved + '\r\n> [!note]- '));
+  assert.doesNotMatch(both.slice(saved.length), /我的提问/);
+  const editedTitle = both.replace(/> \[!question\]- [^\r\n]+/, '> [!question]- 我的标题');
+  assert.throws(() => appendClaudianCalloutToWordNote(editedTitle, exchange), /已保存相同问答/);
+  assert.throws(() => appendClaudianCalloutToWordNote(both, answer), /已保存相同答案/);
+});
+
+test('appending to a word note requires its generated header and a valid Markdown end', () => {
+  const wordNote = `<!-- note-digest:word-note:${'b'.repeat(64)} -->\n# appeal`;
+  assert.throws(() => appendClaudianCalloutToWordNote('# appeal\n\n' + wordNote, exchange), /无法确认/);
+  for (const openBlock of ['```md', '<!--', '%%', '$$']) {
+    const unclosed = `${wordNote}\n\n${openBlock}\n`;
+    assert.throws(() => appendClaudianCalloutToWordNote(unclosed, exchange), /无法在末尾安全添加/);
   }
 });
 
