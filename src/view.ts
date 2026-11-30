@@ -1,6 +1,6 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import type NoteDigestPlugin from './main';
-import { articleFinished, articlePartIsLocated, MAX_SECTIONS, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
+import { articleFileSource, articleFinished, articlePartIsLocated, MAX_SECTIONS, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
 import { COLLECTION_LABELS, learningCardTitle, type Kind, type SaveTarget, type SaveUndo } from './collection';
 import { shortContext, sidebarSelection } from './reading-actions';
 import type { ClaudianExcerpt } from './claudian-draft';
@@ -18,20 +18,45 @@ interface WordAnnotations {
   original: SelectionSnapshot;
   added: WordAnnotation[];
 }
+type ResultPage = {
+  source?: Pick<SelectionSnapshot, 'path' | 'source'>;
+  restore: () => void;
+};
 export class DigestView extends ItemView {
   private renderRevision = 0;
   private selectionView?: DigestSelection;
+  private currentResult?: ResultPage;
+  private previousResults: {page: ResultPage; scroll: number}[] = [];
   private claudianContexts = new WeakMap<HTMLElement, Omit<ClaudianExcerpt, 'text'>>();
   constructor(leaf: WorkspaceLeaf, private plugin: NoteDigestPlugin) { super(leaf); }
   getViewType(): string { return VIEW_TYPE; }
   getDisplayText(): string { return 'Note Digest'; }
   getIcon(): string { return 'book-open-text'; }
   async onOpen(): Promise<void> { this.render(); }
-  async onClose(): Promise<void> { this.plugin.stopArticleSummary(); }
+  async onClose(): Promise<void> {
+    this.clearResultHistory();
+    this.currentResult = undefined;
+    this.plugin.stopArticleSummary();
+  }
+  rememberResult(region: HTMLElement): boolean {
+    const page = this.currentResult;
+    if (!page || !region.isConnected || !this.contentEl.contains(region)) return false;
+    if (this.previousResults.at(-1)?.page !== page) {
+      this.previousResults.push({page, scroll:this.contentEl.scrollTop});
+    }
+    return true;
+  }
+  clearResultHistory(): void {
+    this.previousResults.length = 0;
+    this.contentEl.querySelector('.note-digest-back')?.remove();
+  }
   private startRender(): HTMLElement {
     this.renderRevision++;
     const el = this.contentEl;
+    const openingChild = this.currentResult && this.previousResults.at(-1)?.page === this.currentResult;
+    this.currentResult = undefined;
     el.empty(); el.addClass('note-digest-panel');
+    if (openingChild) el.scrollTop = 0;
     el.createEl('h2', {text: 'Note Digest'});
     return el;
   }
@@ -67,6 +92,24 @@ export class DigestView extends ItemView {
   }
   private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full'): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
+    if (this.previousResults.length) {
+      const back = actions.createEl('button', {text:'← 返回上一条', cls:'note-digest-back'});
+      back.onclick = async () => {
+        const previous = this.previousResults.at(-1);
+        if (!previous || back.disabled || !back.isConnected) return;
+        back.disabled = true;
+        try {
+          const available = await this.plugin.returnToPreviousResult(previous.page.source);
+          if (available === undefined || !back.isConnected || this.previousResults.at(-1) !== previous) return;
+          this.previousResults.pop();
+          if (available) {
+            previous.page.restore();
+            el.scrollTop = previous.scroll;
+          } else if (!this.currentResult) this.render();
+          else if (!this.previousResults.length) back.remove();
+        } finally { back.disabled = false; }
+      };
+    }
     const choices = [
       ['翻译', 'translate', () => this.plugin.runSelectionAction('translate', this.selectionView)],
       ['语境解释', 'explain', () => this.plugin.runSelectionAction('explain', this.selectionView)],
@@ -85,6 +128,12 @@ export class DigestView extends ItemView {
     this.selectionView = selection;
     const el = this.startRender();
     const revision = this.renderRevision;
+    if (selection && result) {
+      this.currentResult = {
+        source: 'path' in selection ? selection : undefined,
+        restore: () => this.render(selection, result, status, mode, wordAnnotations),
+      };
+    }
     this.renderToolbar(el, selection ? mode : undefined);
     if (!selection) {
       el.createEl('p', {text: '在文章或侧栏中选择英文，再点击 Digest 或按 D。'});
@@ -316,6 +365,17 @@ export class DigestView extends ItemView {
     if (selection) this.selectionView = selection;
     else if (this.selectionView && (!('path' in this.selectionView) || this.selectionView.path !== path)) this.selectionView = undefined;
     const el = this.startRender();
+    if (article && (article.overview || article.sections.length)) {
+      const rememberedSelection = this.selectionView;
+      const source = articleFileSource(article);
+      this.currentResult = {
+        source: source === undefined ? undefined : {path:article.path, source},
+        restore: () => {
+          this.selectionView = rememberedSelection;
+          this.renderArticleSummary(path, article, running ? '摘要已停止。' : status, false, requestedSelection);
+        },
+      };
+    }
     this.renderToolbar(el, selection ? 'summarize' : 'full');
     const title = path ? path.split('/').at(-1)!.replace(/\.md$/, '') : '侧栏选区';
     el.createEl('h3', {text:title, cls:'note-digest-original'});
@@ -395,6 +455,17 @@ export class DigestView extends ItemView {
     status = '', running = false): void {
     const el = this.startRender();
     el.scrollTop = 0;
+    if (paragraphs.length) {
+      const rememberedSelection = this.selectionView;
+      const source = articleFileSource(article);
+      this.currentResult = {
+        source: source === undefined ? undefined : {path:article.path, source},
+        restore: () => {
+          this.selectionView = rememberedSelection;
+          this.renderSectionTranslation(article, index, scroll, paragraphs, status, running);
+        },
+      };
+    }
     this.renderToolbar(el);
     const actions = el.createDiv({cls:'note-digest-actions'});
     const back = actions.createEl('button', {text:'返回摘要'});

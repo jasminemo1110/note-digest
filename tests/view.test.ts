@@ -31,6 +31,10 @@ function setup() {
     openDigestBatch:(...args:any[])=>calls.push(['openBatch',...args]),
     translateSection:(...args:any[])=>calls.push(['translateSection',...args]),
     returnToDigest:(...args:any[])=>calls.push(['return',...args]),
+    returnToPreviousResult:async (source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> => {
+      calls.push(['back',source]);
+      return true;
+    },
     saveOverview:async (article:any)=>{calls.push(['saveOverview',article]);return {article};},
     writeSectionTranslation:async (article:any,index:number,paragraphs:any,undo:boolean)=>{
       calls.push(['writeSectionTranslation',index,undo]);
@@ -301,6 +305,65 @@ test('Digest selections use the selected example and the exact occurrence, indep
     assert.deepEqual(digest, {sidebar:true,text:'pitch',context:text,contextOffset:offset});
     assert.deepEqual(excerpt, {source:'A compelling argument.',text:'pitch'});
   }
+});
+
+test('nested Digest results return one page at a time and restore each reading position', async () => {
+  const {view, document, calls} = setup();
+  const pitch = {sidebar:true,text:'pitch',context:'Her voice rose in pitch.',contextOffset:18};
+  const revise = {sidebar:true,text:'revise',context:'She will revise her pitch.',contextOffset:9};
+  const exampleA = 'Her voice rose in pitch.';
+  const exampleB = 'She will revise her pitch.';
+  const example = (text: string) => [...document.querySelectorAll('p')].find(el => el.textContent === text)!;
+  const back = () => document.querySelector<HTMLButtonElement>('.note-digest-back');
+  const event = new (domEvent(document))('click') as any;
+  view.render(selected, {...explained,example:exampleA}, '', 'explain');
+  view.contentEl.scrollTop = 145;
+  assert.equal(view.rememberResult(example(exampleA)), true);
+  assert.equal(view.rememberResult(example(exampleA)), true);
+  view.render(pitch, {translation:'音调'}, '', 'translate');
+  assert.equal(view.contentEl.scrollTop, 0);
+  view.render(pitch, {...explained,example:exampleB}, '', 'explain');
+  view.contentEl.scrollTop = 63;
+  assert.equal(view.rememberResult(example(exampleB)), true);
+  view.render(revise, undefined, '正在请求…', 'translate');
+
+  await back()!.onclick!(event);
+  assert.ok(example(exampleB));
+  assert.equal(view.contentEl.scrollTop, 63);
+  assert.equal(document.querySelector('[aria-pressed="true"]')?.textContent, '语境解释');
+  await back()!.onclick!(event);
+  assert.ok(example(exampleA));
+  assert.equal(view.contentEl.scrollTop, 145);
+  assert.equal(back(), null);
+  assert.deepEqual(calls, [['back',undefined],['back',selected]]);
+});
+
+test('returns to a section translation and discards a history entry whose original file changed', async () => {
+  const {view, document, plugin} = setup();
+  const article = planArticleSummary('a.md', '# First\nOne.\n# Second\nTwo.');
+  const paragraphs = [{source:'One.',translation:'一。',start:8,end:12}];
+  const word = {sidebar:true,text:'One',context:'One.',contextOffset:0};
+  const back = () => document.querySelector<HTMLButtonElement>('.note-digest-back');
+  const event = new (domEvent(document))('click') as any;
+  const openWord = () => {
+    view.contentEl.scrollTop = 87;
+    assert.equal(view.rememberResult(document.querySelector('.note-digest-paragraph')), true);
+    view.render(word, {translation:'一'}, '', 'translate');
+  };
+  view.renderSectionTranslation(article, 0, 42, paragraphs);
+  openWord();
+  await back()!.onclick!(event);
+  assert.equal(view.contentEl.scrollTop, 87);
+  assert.ok([...document.querySelectorAll('button')].some(button => button.textContent === '返回摘要'));
+
+  openWord();
+  plugin.returnToPreviousResult = async source => {
+    assert.deepEqual(source, {path:article.path, source:article.source});
+    return false;
+  };
+  await back()!.onclick!(event);
+  assert.equal(document.querySelector('h3')?.textContent, 'One');
+  assert.equal(back(), null);
 });
 
 test('Claudian excerpts pair a translation or section summary with its own source', () => {

@@ -20,6 +20,8 @@ import { WORD_NOTE_FOLDER } from './word-vocabulary';
 
 type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): number}};
 type SelectionAction = {label: string; activate: () => void};
+type ResultNavigation = 'new' | {view: DigestView; region: HTMLElement};
+type SelectionRead<T extends DigestSelection = DigestSelection> = {selection: T; navigation?: ResultNavigation};
 
 export default class NoteDigestPlugin extends Plugin {
   collection!: CollectionStore;
@@ -231,7 +233,7 @@ export default class NoteDigestPlugin extends Plugin {
       const {region, digest, excerpt} = result;
       const actions: SelectionAction[] = [];
       if (digest) actions.push({label:'Digest', activate: () => {
-        if (region.isConnected) void this.capture('digest', digest);
+        if (region.isConnected) void this.capture('digest', {selection:digest, navigation:{view, region}});
       }});
       if (getClaudian(this.app)) actions.push({label:'问 Claudian', activate: () => {
         if (!region.isConnected) return;
@@ -353,14 +355,24 @@ export default class NoteDigestPlugin extends Plugin {
     if (!(leaf?.view instanceof DigestView)) throw new Error('无法打开右侧栏。');
     return leaf.view;
   }
+  private resultPanel(navigation?: ResultNavigation): Promise<DigestView> {
+    return navigation && navigation !== 'new' ? Promise.resolve(navigation.view) : this.openPanel();
+  }
+  private prepareResult(panel: DigestView, navigation?: ResultNavigation): boolean {
+    if (navigation === 'new') panel.clearResultHistory();
+    return !navigation || navigation === 'new' || panel.rememberResult(navigation.region);
+  }
   stopArticleSummary(): void {
     if (this.summaryJob?.generation === this.generation) this.summaryJob.cancelled = true;
   }
   summarizeCurrentArticle(regenerate = false): Promise<void> {
-    return this.showDigest(undefined, regenerate);
+    return this.showDigest(undefined, regenerate, undefined, 'new');
   }
   async summarizeSelection(fallback?: DigestSelection): Promise<void> {
-    try { await this.showDigest(await this.latestSelection(fallback?.originalSelection ?? fallback)); }
+    try {
+      const {selection, navigation} = await this.latestSelection(fallback?.originalSelection ?? fallback);
+      await this.showDigest(selection, false, undefined, navigation);
+    }
     catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }
   retryDigest(article?: ArticleSummary, regenerate = false): Promise<void> {
@@ -370,7 +382,8 @@ export default class NoteDigestPlugin extends Plugin {
   openDigestBatch(article: ArticleSummary, index: number, regenerate = false): Promise<void> {
     return this.showDigest(undefined, regenerate, {article, index});
   }
-  private async showDigest(selection?: DigestSelection, regenerate = false, batch?: {article: ArticleSummary; index: number}): Promise<void> {
+  private async showDigest(selection?: DigestSelection, regenerate = false, batch?: {article: ArticleSummary; index: number},
+    navigation?: ResultNavigation): Promise<void> {
     const active = this.app.workspace.getActiveFile();
     const file = selection && 'sidebar' in selection ? null : active;
     if ((!selection || 'path' in selection) && (!file || file.extension !== 'md' ||
@@ -393,8 +406,9 @@ export default class NoteDigestPlugin extends Plugin {
       if (file && this.app.workspace.getActiveFile() !== file) throw new Error('已切换文章，摘要已停止。');
     };
     try {
-      panel = await this.openPanel();
+      panel = await this.resultPanel(navigation);
       checkActive();
+      if (!this.prepareResult(panel, navigation)) return;
       const source = file ? await this.storage.read(path) : null;
       checkActive();
       if (file && (source === null || (selection && 'path' in selection && selection.source !== source) ||
@@ -506,6 +520,21 @@ export default class NoteDigestPlugin extends Plugin {
         error instanceof Error ? error.message : '无法打开摘要。', false, article.selection);
     }
   }
+  async returnToPreviousResult(source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> {
+    const generation = ++this.generation;
+    this.removeSelectionActions();
+    const current = () => generation === this.generation && !this.stopped;
+    try {
+      if (source && await this.storage.read(source.path) !== source.source) {
+        throw new Error('原文已修改或移除，请重新选择后查询。');
+      }
+      if (current()) return true;
+    } catch (error) {
+      if (!current()) return;
+      new Notice(error instanceof Error ? error.message : '无法读取上一条结果的原文。');
+      return false;
+    }
+  }
   async saveOverview(article: ArticleSummary): Promise<{article: ArticleSummary; receipt?: InsertionReceipt}> {
     await this.checkArticleSource(article);
     let receipt: InsertionReceipt | undefined;
@@ -516,21 +545,23 @@ export default class NoteDigestPlugin extends Plugin {
     });
     return {article: receipt ? rebaseAfterOverview(article, receipt) : article, receipt};
   }
-  private readSidebarSelection(selection: Selection | null, includeContext = true): SidebarSelection | undefined {
+  private readSidebarSelection(selection: Selection | null, includeContext = true): SelectionRead<SidebarSelection> | undefined {
     if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
     const {workspace} = this.app;
-    let selected: SidebarSelection | undefined;
+    let selected: SelectionRead<SidebarSelection> | undefined;
     workspace.iterateAllLeaves(leaf => {
       const {view} = leaf;
       const root = leaf.getRoot();
       if (!(view instanceof DigestView) && root !== workspace.leftSplit && root !== workspace.rightSplit) return;
       if (view instanceof MarkdownView || view.containerEl.checkVisibility?.() === false) return;
-      const candidate = view instanceof DigestView ? view.resultExcerpt(selection, includeContext)?.digest :
-        sidebarSelection(selection, view instanceof ItemView ? view.contentEl : view.containerEl, includeContext);
-      if (candidate) {
-        selected = candidate;
-        return true;
+      if (view instanceof DigestView) {
+        const result = view.resultExcerpt(selection, includeContext);
+        if (result?.digest) selected = {selection:result.digest, navigation:{view, region:result.region}};
+      } else {
+        const candidate = sidebarSelection(selection, view instanceof ItemView ? view.contentEl : view.containerEl, includeContext);
+        if (candidate) selected = {selection:candidate, navigation:'new'};
       }
+      return !!selected;
     });
     return selected;
   }
@@ -621,12 +652,12 @@ export default class NoteDigestPlugin extends Plugin {
       ? snapshot(path, body, body.slice(result.start, result.end), result.start)
       : result;
   }
-  private async latestSelection(fallback?: DigestSelection, forLookup = false): Promise<DigestSelection> {
+  private async latestSelection(fallback?: DigestSelection, forLookup = false): Promise<SelectionRead> {
     const live = window.getSelection();
     const sidebar = this.readSidebarSelection(live);
     if (sidebar) {
-      if (sidebar.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
-      return forLookup ? normalizeWordLookup(sidebar) : sidebar;
+      if (sidebar.selection.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
+      return {...sidebar, selection: forLookup ? normalizeWordLookup(sidebar.selection) : sidebar.selection};
     }
     const selectedView = this.articleViewForSelection(live);
     const active = this.app.workspace.getActiveViewOfType(MarkdownView) ?? undefined;
@@ -640,39 +671,40 @@ export default class NoteDigestPlugin extends Plugin {
           captured.end === fallback.end && captured.text === fallback.text &&
           captured.originalSelection?.text === fallback.originalSelection?.text &&
           captured.originalSelection?.start === fallback.originalSelection?.start &&
-          captured.originalSelection?.end === fallback.originalSelection?.end) return fallback;
-      return captured;
+          captured.originalSelection?.end === fallback.originalSelection?.end) return {selection:fallback};
+      return {selection:captured, navigation:'new'};
     }
     if (fallback && ('sidebar' in fallback || fallback.path === this.app.workspace.getActiveFile()?.path)) {
-      return forLookup ? normalizeWordLookup(fallback) : fallback;
+      return {selection:forLookup ? normalizeWordLookup(fallback) : fallback};
     }
     throw new Error('请先在原文中划选英文。');
   }
   async runSelectionAction(action: 'translate' | 'explain', fallback?: DigestSelection): Promise<void> {
     try {
-      const selection = await this.latestSelection(fallback, true);
+      const {selection, navigation} = await this.latestSelection(fallback, true);
       if (isLongSelection(selection.text)) throw new Error('请选择词语、短语或短句。多段文字可使用「Digest 选中段落」。');
-      await this.run(selection, action);
+      await this.run(selection, action, false, navigation);
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }
-  private async capture(action: 'digest' | 'quote' = 'digest', sidebar?: SidebarSelection): Promise<void> {
+  private async capture(action: 'digest' | 'quote' = 'digest', sidebar?: SelectionRead<SidebarSelection>): Promise<void> {
     if (action === 'quote' && this.quoteBusy) return;
     if (action === 'quote') this.quoteBusy = true;
     try {
       sidebar ??= this.readSidebarSelection(window.getSelection());
       if (sidebar && action === 'quote') throw new Error('侧栏词语可在「语境解释」中收藏到独立学习笔记。');
-      if (sidebar && sidebar.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
+      if (sidebar && sidebar.selection.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
       const previousGeneration = this.generation;
-      const selected = sidebar ? normalizeWordLookup(sidebar) : await this.readArticleSelection(undefined, undefined, action === 'digest');
+      const selected = sidebar ? normalizeWordLookup(sidebar.selection) : await this.readArticleSelection(undefined, undefined, action === 'digest');
       if (this.stopped || previousGeneration !== this.generation) return;
+      const navigation = sidebar?.navigation ?? 'new';
       if (action === 'digest' && isLongSelection(selected.text)) {
-        const generation = ++this.generation; const panel = await this.openPanel();
-        if (generation === this.generation && !this.stopped) panel.render(selected,undefined,'','idle');
+        const generation = ++this.generation; const panel = await this.resultPanel(navigation);
+        if (generation === this.generation && !this.stopped && this.prepareResult(panel, navigation)) panel.render(selected,undefined,'','idle');
         return;
       }
       const quote = action === 'quote' && 'path' in selected ? selected : undefined;
       const requestGeneration = this.generation + 1;
-      const result = await this.run(selected, 'translate');
+      const result = await this.run(selected, 'translate', false, navigation);
       if (quote && result && requestGeneration === this.generation && !this.stopped) {
         const {text: status} = await this.collect(quote, result, 'quote', 'both');
         new Notice(status);
@@ -681,10 +713,10 @@ export default class NoteDigestPlugin extends Plugin {
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
     finally { if (action === 'quote') this.quoteBusy = false; }
   }
-  async run(selection: DigestSelection, action: Action, regenerate = false): Promise<DigestResult | undefined> {
+  async run(selection: DigestSelection, action: Action, regenerate = false, navigation?: ResultNavigation): Promise<DigestResult | undefined> {
     const generation = ++this.generation;
-    const panel = await this.openPanel();
-    if (generation !== this.generation) return;
+    const panel = await this.resultPanel(navigation);
+    if (generation !== this.generation || this.stopped || !this.prepareResult(panel, navigation)) return;
     try {
       const article = 'path' in selection ? selection : undefined;
       const file = article ? this.app.vault.getFileByPath(article.path) : null;
