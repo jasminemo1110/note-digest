@@ -35,16 +35,22 @@ export class DigestView extends ItemView {
     el.createEl('h2', {text: 'Note Digest'});
     return el;
   }
-  claudianExcerpt(selection: Selection): {region: HTMLElement; excerpt: ClaudianExcerpt} | undefined {
+  resultExcerpt(selection: Selection, includeContext = true): {
+    region: HTMLElement; digest?: SidebarSelection; excerpt: ClaudianExcerpt;
+  } | undefined {
     if (selection.rangeCount !== 1 || selection.isCollapsed) return;
     const {startContainer} = selection.getRangeAt(0);
     let region = startContainer.nodeType === 1 ? startContainer as HTMLElement : startContainer.parentElement;
     while (region && region !== this.contentEl) {
       const context = this.claudianContexts.get(region);
       if (context) {
-        const selected = sidebarSelection(selection, region, false);
-        if (selected) return {region, excerpt: {...context, text: selected.text.trim()}};
-        return;
+        const selected = sidebarSelection(selection, region, includeContext);
+        if (!selected) return;
+        return {
+          region,
+          digest: /\p{Script=Latin}/u.test(selected.text) ? selected : undefined,
+          excerpt: {...context, text: selected.text.trim()},
+        };
       }
       region = region.parentElement;
     }

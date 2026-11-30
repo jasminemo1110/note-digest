@@ -277,14 +277,30 @@ test('a Claudian excerpt keeps the selected part of an explanation with its orig
   range.setEnd(paragraph.firstChild!, 6);
   const selection = document.getSelection()!;
   selection.addRange(range);
-  const {region, excerpt} = view.claudianExcerpt(selection);
+  const {region, excerpt, digest} = view.resultExcerpt(selection);
   assert.deepEqual(excerpt, {source:'A compelling argument.', text:'论据确实'});
+  assert.equal(digest, undefined);
 
   const save = document.querySelector('.note-digest-save button')!;
   range.setEnd(save.firstChild!, 1);
-  assert.equal(view.claudianExcerpt(selection), undefined);
+  assert.equal(view.resultExcerpt(selection), undefined);
   view.render();
   assert.equal(region.isConnected, false);
+});
+
+test('Digest selections use the selected example and the exact occurrence, independently of the Claudian source', () => {
+  const {view, document} = setup();
+  const example = 'The pitch impressed her, so she revised her own pitch.\n她因此修改了自己的提案。';
+  const commonExample = 'Her voice rose in pitch.（她的音调升高了。）';
+  view.render(selected, {...explained, example, commonUsages:[{partOfSpeech:'名词',meaning:'音调',example:commonExample}]});
+  const selection = document.getSelection()!;
+  for (const [text, offset] of [[example, example.lastIndexOf('pitch')], [commonExample, commonExample.indexOf('pitch')]] as const) {
+    const node = [...document.querySelectorAll('p, li > div')].find(el => el.textContent === text)!.firstChild!;
+    selection.setBaseAndExtent(node, offset + 'pitch'.length, node, offset);
+    const {digest, excerpt} = view.resultExcerpt(selection);
+    assert.deepEqual(digest, {sidebar:true,text:'pitch',context:text,contextOffset:offset});
+    assert.deepEqual(excerpt, {source:'A compelling argument.',text:'pitch'});
+  }
 });
 
 test('Claudian excerpts pair a translation or section summary with its own source', () => {
@@ -295,7 +311,7 @@ test('Claudian excerpts pair a translation or section summary with its own sourc
     const selection = document.getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);
-    return view.claudianExcerpt(selection)?.excerpt;
+    return view.resultExcerpt(selection)?.excerpt;
   };
   const source = 'First.\n\nSecond.';
   view.render(snapshot('a.md', source, source), {translation:'第一。\n\n第二。', paragraphs:[

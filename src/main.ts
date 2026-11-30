@@ -19,6 +19,7 @@ import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
 
 type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): number}};
+type SelectionAction = {label: string; activate: () => void};
 
 export default class NoteDigestPlugin extends Plugin {
   collection!: CollectionStore;
@@ -30,7 +31,7 @@ export default class NoteDigestPlugin extends Plugin {
   private quoteBusy = false;
   private summaryJob?: { generation: number; path: string; selection?: DigestSelection; batchIndex?: number; cancelled: boolean };
   private renderedSections = new WeakMap<HTMLElement, RenderedSection & {path: string}>();
-  private selectionButton?: HTMLButtonElement;
+  private selectionActions?: HTMLElement;
   private calloutSource?: {view: MarkdownView; file: TFile; position: Promise<ClaudianCalloutPosition | undefined>};
   private calloutBusy = false;
   private claudianPanes = new Map<HTMLElement, () => void>();
@@ -78,8 +79,9 @@ export default class NoteDigestPlugin extends Plugin {
         this.rememberCalloutSource(event.target);
       }
       if (!extendsSelection) return;
+      this.removeSelectionActions();
       const selection = window.getSelection();
-      if (selection) this.offerClaudianDraft(selection);
+      if (selection) this.offerResultActions(selection);
     });
     this.registerDomEvent(document, 'keydown', event => {
       if (!/^[dn]$/i.test(event.key)) return;
@@ -93,18 +95,18 @@ export default class NoteDigestPlugin extends Plugin {
         editable: isSelectionControl(target) || !!document.querySelector('.modal-container'),
       });
       if (!action || (sidebar && action === 'quote')) return;
-      event.preventDefault(); event.stopPropagation(); this.removeSelectionButton();
+      event.preventDefault(); event.stopPropagation(); this.removeSelectionActions();
       void this.capture(action);
     });
     this.registerDomEvent(document, 'mouseup', event => {
-      if (this.selectionButton?.contains(event.target as Node)) return;
+      if (this.selectionActions?.contains(event.target as Node)) return;
       this.rememberCalloutSource(event.target);
-      this.removeSelectionButton();
+      this.removeSelectionActions();
       const selection = window.getSelection();
       if (!selection || !selection.rangeCount) return;
-      if (this.offerClaudianDraft(selection)) return;
+      if (this.offerResultActions(selection)) return;
       if (!this.readSidebarSelection(selection, false) && !this.articleViewForSelection(selection)) return;
-      this.showSelectionButton(selection.getRangeAt(0), 'Digest', () => { void this.capture(); });
+      this.showSelectionActions(selection.getRangeAt(0), [{label:'Digest', activate: () => { void this.capture(); }}]);
     });
     this.registerMarkdownPostProcessor(async (element, context) => {
       const section = context.getSectionInfo(element);
@@ -137,7 +139,7 @@ export default class NoteDigestPlugin extends Plugin {
       void this.collection.rename(file.path, null).then(() => this.refreshHighlights()).catch(() => new Notice('收藏来源状态更新失败。'));
     }));
     this.registerEvent(this.app.workspace.on('active-leaf-change', leaf => {
-      this.removeSelectionButton();
+      this.removeSelectionActions();
       if (leaf?.view.getViewType() === CLAUDIAN_VIEW) this.recentClaudianLeaf = leaf;
       if (leaf?.view instanceof MarkdownView && leaf.view.file?.path !== this.summaryJob?.path) this.stopArticleSummary();
       if (leaf?.view instanceof MarkdownView && leaf.view !== this.calloutSource?.view) this.calloutSource = undefined;
@@ -148,7 +150,7 @@ export default class NoteDigestPlugin extends Plugin {
     }));
   }
   onunload(): void {
-    this.stopped = true; this.generation++; this.removeSelectionButton();
+    this.stopped = true; this.generation++; this.removeSelectionActions();
     for (const cleanup of this.claudianPanes.values()) cleanup();
     this.claudianPanes.clear();
     this.calloutSource = undefined;
@@ -203,31 +205,41 @@ export default class NoteDigestPlugin extends Plugin {
       view.editor.scrollIntoView({from, to}, true);
     }
   }
-  private removeSelectionButton(): void { this.selectionButton?.remove(); this.selectionButton = undefined; }
-  private showSelectionButton(range: Range, label: string, activate: () => void): void {
-    this.removeSelectionButton();
+  private removeSelectionActions(): void { this.selectionActions?.remove(); this.selectionActions = undefined; }
+  private showSelectionActions(range: Range, actions: SelectionAction[]): void {
+    this.removeSelectionActions();
     const rect = range.getBoundingClientRect();
-    const button = document.body.createEl('button', {text:label, cls:'note-digest-selection'});
-    button.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - button.offsetWidth - 8)) + 'px';
-    button.style.top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - button.offsetHeight - 8)) + 'px';
-    button.onmousedown = event => event.preventDefault();
-    button.onclick = () => {
-      this.removeSelectionButton();
-      activate();
-    };
-    this.selectionButton = button;
+    const group = document.body.createDiv({cls:'note-digest-selection', attr:{role:'group','aria-label':'选区操作'}});
+    for (const {label, activate} of actions) {
+      const button = group.createEl('button', {text:label});
+      button.onmousedown = event => event.preventDefault();
+      button.onclick = () => {
+        this.removeSelectionActions();
+        activate();
+      };
+    }
+    group.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - group.offsetWidth - 8)) + 'px';
+    group.style.top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - group.offsetHeight - 8)) + 'px';
+    this.selectionActions = group;
   }
-  private offerClaudianDraft(selection: Selection): boolean {
-    if (selection.isCollapsed || !getClaudian(this.app)) return false;
+  private offerResultActions(selection: Selection): boolean {
+    if (selection.isCollapsed) return false;
     for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       if (!(view instanceof DigestView)) continue;
-      const selected = view.claudianExcerpt(selection);
-      if (!selected) continue;
-      this.showSelectionButton(selection.getRangeAt(0), '问 Claudian', () => {
-        if (!selected.region.isConnected) return;
-        void appendClaudianDraft(this.app, selected.excerpt, this.recentClaudianLeaf)
+      const result = view.resultExcerpt(selection);
+      if (!result) continue;
+      const {region, digest, excerpt} = result;
+      const actions: SelectionAction[] = [];
+      if (digest) actions.push({label:'Digest', activate: () => {
+        if (region.isConnected) void this.capture('digest', digest);
+      }});
+      if (getClaudian(this.app)) actions.push({label:'问 Claudian', activate: () => {
+        if (!region.isConnected) return;
+        void appendClaudianDraft(this.app, excerpt, this.recentClaudianLeaf)
           .catch(error => new Notice(error instanceof Error ? error.message : '无法把选段加入 Claudian 草稿。'));
-      });
+      }});
+      if (!actions.length) return false;
+      this.showSelectionActions(selection.getRangeAt(0), actions);
       return true;
     }
     return false;
@@ -509,11 +521,12 @@ export default class NoteDigestPlugin extends Plugin {
     const {workspace} = this.app;
     let selected: SidebarSelection | undefined;
     workspace.iterateAllLeaves(leaf => {
-      const root = leaf.getRoot();
-      if (root !== workspace.leftSplit && root !== workspace.rightSplit) return;
       const {view} = leaf;
-      if (view instanceof MarkdownView || view.getViewType() === VIEW_TYPE || view.containerEl.checkVisibility?.() === false) return;
-      const candidate = sidebarSelection(selection, view instanceof ItemView ? view.contentEl : view.containerEl, includeContext);
+      const root = leaf.getRoot();
+      if (!(view instanceof DigestView) && root !== workspace.leftSplit && root !== workspace.rightSplit) return;
+      if (view instanceof MarkdownView || view.containerEl.checkVisibility?.() === false) return;
+      const candidate = view instanceof DigestView ? view.resultExcerpt(selection, includeContext)?.digest :
+        sidebarSelection(selection, view instanceof ItemView ? view.contentEl : view.containerEl, includeContext);
       if (candidate) {
         selected = candidate;
         return true;
@@ -616,9 +629,11 @@ export default class NoteDigestPlugin extends Plugin {
       return forLookup ? normalizeWordLookup(sidebar) : sidebar;
     }
     const selectedView = this.articleViewForSelection(live);
-    const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const active = this.app.workspace.getActiveViewOfType(MarkdownView) ?? undefined;
+    const editor = active?.getMode() === 'source' ? active.editor : undefined;
     const captured = selectedView ? await this.readArticleSelection(live, selectedView, forLookup) :
-      active?.getMode() === 'source' && active.editor.getSelection().trim() ? await this.readArticleSelection(null, active, forLookup) : undefined;
+      editor?.getSelection().trim() && (editor.hasFocus() || !fallback || 'path' in fallback) ?
+        await this.readArticleSelection(null, active, forLookup) : undefined;
     if (captured) {
       if (captured.start >= 0 && fallback && 'path' in fallback && captured.path === fallback.path &&
           captured.source === fallback.source && captured.start === fallback.start &&
@@ -640,11 +655,11 @@ export default class NoteDigestPlugin extends Plugin {
       await this.run(selection, action);
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }
-  private async capture(action: 'digest' | 'quote' = 'digest'): Promise<void> {
+  private async capture(action: 'digest' | 'quote' = 'digest', sidebar?: SidebarSelection): Promise<void> {
     if (action === 'quote' && this.quoteBusy) return;
     if (action === 'quote') this.quoteBusy = true;
     try {
-      const sidebar = this.readSidebarSelection(window.getSelection());
+      sidebar ??= this.readSidebarSelection(window.getSelection());
       if (sidebar && action === 'quote') throw new Error('侧栏词语可在「语境解释」中收藏到独立学习笔记。');
       if (sidebar && sidebar.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
       const previousGeneration = this.generation;
