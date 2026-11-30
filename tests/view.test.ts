@@ -31,8 +31,8 @@ function setup() {
     openDigestBatch:(...args:any[])=>calls.push(['openBatch',...args]),
     translateSection:(...args:any[])=>calls.push(['translateSection',...args]),
     returnToDigest:(...args:any[])=>calls.push(['return',...args]),
-    returnToPreviousResult:async (source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> => {
-      calls.push(['back',source]);
+    restoreResultFromHistory:async (source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> => {
+      calls.push(['history',source]);
       return true;
     },
     saveOverview:async (article:any)=>{calls.push(['saveOverview',article]);return {article};},
@@ -315,6 +315,7 @@ test('nested Digest results return one page at a time and restore each reading p
   const exampleB = 'She will revise her pitch.';
   const example = (text: string) => [...document.querySelectorAll('p')].find(el => el.textContent === text)!;
   const back = () => document.querySelector<HTMLButtonElement>('.note-digest-back');
+  const forward = () => document.querySelector<HTMLButtonElement>('.note-digest-forward');
   const event = new (domEvent(document))('click') as any;
   view.render(selected, {...explained,example:exampleA}, '', 'explain');
   view.contentEl.scrollTop = 145;
@@ -330,12 +331,63 @@ test('nested Digest results return one page at a time and restore each reading p
   await back()!.onclick!(event);
   assert.ok(example(exampleB));
   assert.equal(view.contentEl.scrollTop, 63);
+  assert.equal(forward()?.disabled, true);
   assert.equal(document.querySelector('[aria-pressed="true"]')?.textContent, '语境解释');
   await back()!.onclick!(event);
   assert.ok(example(exampleA));
   assert.equal(view.contentEl.scrollTop, 145);
-  assert.equal(back(), null);
-  assert.deepEqual(calls, [['back',undefined],['back',selected]]);
+  assert.equal(back()?.disabled, true);
+  assert.equal(forward()?.disabled, false);
+  assert.deepEqual(calls, [['history',undefined],['history',selected]]);
+});
+
+test('the arrow revisits completed results in order and a new lookup replaces the forward history', async () => {
+  const {view, document} = setup();
+  const exampleA = 'Her voice rose in pitch.';
+  const exampleB = 'She will revise her pitch.';
+  const example = (text: string) => [...document.querySelectorAll('p')].find(el => el.textContent === text)!;
+  const back = () => document.querySelector<HTMLButtonElement>('.note-digest-back')!;
+  const forward = () => document.querySelector<HTMLButtonElement>('.note-digest-forward')!;
+  const event = new (domEvent(document))('click') as any;
+  const word = (text: string) => ({sidebar:true,text,context:'',contextOffset:0});
+  const heading = () => document.querySelector('h3.note-digest-original')?.textContent;
+  view.render(selected, {...explained,example:exampleA}, '', 'explain');
+  view.contentEl.scrollTop = 145;
+  view.rememberResult(example(exampleA));
+  view.render(word('pitch'), {...explained,example:exampleB}, '', 'explain');
+  view.contentEl.scrollTop = 63;
+  view.rememberResult(example(exampleB));
+  view.render(word('revise'), {translation:'修改'}, '', 'translate');
+  view.contentEl.scrollTop = 20;
+  assert.equal(forward().disabled, true);
+
+  await back().onclick!(event);
+  await back().onclick!(event);
+  assert.equal(back().disabled, true);
+  assert.equal(back().nextElementSibling,forward());
+  assert.equal(forward().textContent, '→');
+  assert.equal(forward().getAttribute('aria-label'), '回到下一条');
+  assert.ok(example(exampleA));
+  assert.equal(view.contentEl.scrollTop, 145);
+
+  await forward().onclick!(event);
+  assert.ok(example(exampleB));
+  assert.equal(document.querySelector('[aria-pressed="true"]')?.textContent, '语境解释');
+  assert.equal(view.contentEl.scrollTop, 63);
+  await forward().onclick!(event);
+  assert.equal(heading(), 'revise');
+  assert.equal(view.contentEl.scrollTop, 20);
+  assert.equal(forward().disabled, true);
+
+  await back().onclick!(event);
+  view.rememberResult(example(exampleB));
+  view.render(word('will'), {translation:'将会'}, '', 'translate');
+  assert.equal(forward().disabled, true);
+  await back().onclick!(event);
+  await forward().onclick!(event);
+  assert.equal(heading(), 'will');
+  view.clearResultHistory();
+  assert.equal(document.querySelector('.note-digest-history'), null);
 });
 
 test('returns to a section translation and discards a history entry whose original file changed', async () => {
@@ -357,7 +409,7 @@ test('returns to a section translation and discards a history entry whose origin
   assert.ok([...document.querySelectorAll('button')].some(button => button.textContent === '返回摘要'));
 
   openWord();
-  plugin.returnToPreviousResult = async source => {
+  plugin.restoreResultFromHistory = async source => {
     assert.deepEqual(source, {path:article.path, source:article.source});
     return false;
   };

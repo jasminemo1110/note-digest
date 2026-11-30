@@ -22,11 +22,14 @@ type ResultPage = {
   source?: Pick<SelectionSnapshot, 'path' | 'source'>;
   restore: () => void;
 };
+type ResultHistoryEntry = {page: ResultPage; scroll: number};
 export class DigestView extends ItemView {
   private renderRevision = 0;
   private selectionView?: DigestSelection;
   private currentResult?: ResultPage;
-  private previousResults: {page: ResultPage; scroll: number}[] = [];
+  private pendingParent?: ResultHistoryEntry;
+  private previousResults: ResultHistoryEntry[] = [];
+  private nextResults: ResultHistoryEntry[] = [];
   private claudianContexts = new WeakMap<HTMLElement, Omit<ClaudianExcerpt, 'text'>>();
   constructor(leaf: WorkspaceLeaf, private plugin: NoteDigestPlugin) { super(leaf); }
   getViewType(): string { return VIEW_TYPE; }
@@ -41,22 +44,26 @@ export class DigestView extends ItemView {
   rememberResult(region: HTMLElement): boolean {
     const page = this.currentResult;
     if (!page || !region.isConnected || !this.contentEl.contains(region)) return false;
-    if (this.previousResults.at(-1)?.page !== page) {
-      this.previousResults.push({page, scroll:this.contentEl.scrollTop});
-    }
+    this.pendingParent = {page, scroll:this.contentEl.scrollTop};
     return true;
   }
   clearResultHistory(): void {
+    this.pendingParent = undefined;
     this.previousResults.length = 0;
-    this.contentEl.querySelector('.note-digest-back')?.remove();
+    this.nextResults.length = 0;
+    this.contentEl.querySelector('.note-digest-history')?.remove();
   }
   private startRender(): HTMLElement {
     this.renderRevision++;
     const el = this.contentEl;
-    const openingChild = this.currentResult && this.previousResults.at(-1)?.page === this.currentResult;
     this.currentResult = undefined;
     el.empty(); el.addClass('note-digest-panel');
-    if (openingChild) el.scrollTop = 0;
+    if (this.pendingParent) {
+      this.previousResults.push(this.pendingParent);
+      this.pendingParent = undefined;
+      this.nextResults.length = 0;
+      el.scrollTop = 0;
+    }
     el.createEl('h2', {text: 'Note Digest'});
     return el;
   }
@@ -92,24 +99,7 @@ export class DigestView extends ItemView {
   }
   private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full'): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
-    if (this.previousResults.length) {
-      const back = actions.createEl('button', {text:'← 返回上一条', cls:'note-digest-back'});
-      back.onclick = async () => {
-        const previous = this.previousResults.at(-1);
-        if (!previous || back.disabled || !back.isConnected) return;
-        back.disabled = true;
-        try {
-          const available = await this.plugin.returnToPreviousResult(previous.page.source);
-          if (available === undefined || !back.isConnected || this.previousResults.at(-1) !== previous) return;
-          this.previousResults.pop();
-          if (available) {
-            previous.page.restore();
-            el.scrollTop = previous.scroll;
-          } else if (!this.currentResult) this.render();
-          else if (!this.previousResults.length) back.remove();
-        } finally { back.disabled = false; }
-      };
-    }
+    this.renderResultNavigation(actions);
     const choices = [
       ['翻译', 'translate', () => this.plugin.runSelectionAction('translate', this.selectionView)],
       ['语境解释', 'explain', () => this.plugin.runSelectionAction('explain', this.selectionView)],
@@ -122,6 +112,36 @@ export class DigestView extends ItemView {
       button.onmousedown = event => event.preventDefault();
       button.onclick = () => { void run(); };
     }
+  }
+  private renderResultNavigation(actions: HTMLElement): void {
+    if (!this.previousResults.length && !this.nextResults.length) return;
+    const group = actions.createDiv({cls:'note-digest-history', attr:{role:'group','aria-label':'结果导航'}});
+    const back = group.createEl('button', {text:'← 返回上一条', cls:'note-digest-back'});
+    const forward = group.createEl('button', {text:'→', cls:'note-digest-forward', attr:{'aria-label':'回到下一条'}});
+    const updateButtons = () => {
+      back.disabled = !this.previousResults.length;
+      forward.disabled = !this.nextResults.length;
+      if (back.disabled && forward.disabled) group.remove();
+    };
+    const navigate = async (button: HTMLButtonElement, from: ResultHistoryEntry[], to: ResultHistoryEntry[]) => {
+      const entry = from.at(-1);
+      if (!entry || button.disabled || !group.isConnected) return;
+      back.disabled = forward.disabled = true;
+      try {
+        const available = await this.plugin.restoreResultFromHistory(entry.page.source);
+        if (available === undefined || !group.isConnected || from.at(-1) !== entry) return;
+        this.pendingParent = undefined;
+        from.pop();
+        if (available) {
+          if (this.currentResult) to.push({page:this.currentResult, scroll:this.contentEl.scrollTop});
+          entry.page.restore();
+          this.contentEl.scrollTop = entry.scroll;
+        } else if (!this.currentResult) this.render();
+      } finally { updateButtons(); }
+    };
+    back.onclick = () => navigate(back, this.previousResults, this.nextResults);
+    forward.onclick = () => navigate(forward, this.nextResults, this.previousResults);
+    updateButtons();
   }
   render(selection?: DigestSelection, result?: DigestResult, status = '', mode: Action | 'idle' = resultMode(result),
     wordAnnotations?: WordAnnotations): void {

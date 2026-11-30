@@ -520,7 +520,7 @@ export default class NoteDigestPlugin extends Plugin {
         error instanceof Error ? error.message : '无法打开摘要。', false, article.selection);
     }
   }
-  async returnToPreviousResult(source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> {
+  async restoreResultFromHistory(source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> {
     const generation = ++this.generation;
     this.removeSelectionActions();
     const current = () => generation === this.generation && !this.stopped;
@@ -531,7 +531,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (current()) return true;
     } catch (error) {
       if (!current()) return;
-      new Notice(error instanceof Error ? error.message : '无法读取上一条结果的原文。');
+      new Notice(error instanceof Error ? error.message : '无法读取这条结果的原文。');
       return false;
     }
   }
