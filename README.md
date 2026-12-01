@@ -53,6 +53,8 @@ npm run build
 
 Note Digest 的翻译、语境解释和摘要使用 DeepSeek，需要你自己的 **API Key**。API 调用可能产生费用，请在 DeepSeek 平台查看账户额度与用量。
 
+此设置用于调用 DeepSeek，请选择 DeepSeek 的 API Key。想接入其他 AI 服务，可以 fork 本项目，修改请求地址、模型标识和鉴权方式。 [API 请求实现](src/provider.ts)
+
 1. 登录 [DeepSeek 开放平台的 API Keys 页面](https://platform.deepseek.com/api_keys)，创建一个 API Key。可参考 [DeepSeek 官方 API 文档](https://api-docs.deepseek.com/api/deepseek-api/)。
 2. 打开 Obsidian **设置 → Keychain（密钥链）**，新增一条密钥，取一个方便识别的名称，例如 `deepseek`，将 API Key 填入密钥值并保存。
 3. 打开 **设置 → Note Digest**，在 **DeepSeek API Key** 一项中选择刚才保存的密钥。插件使用 Obsidian 的 SecretStorage，只记录密钥名称，不把真实 Key 写入插件的 `data.json`。
@@ -134,7 +136,12 @@ Note Digest 可以独立使用，也可以与其他插件配合，把阅读时�
 2. 把鼠标移到想保存的已完成回复上，点 **将问答存为批注** 或 **仅答案存为批注**。
 3. Note Digest 会在选区或光标所在的段落下插入默认折叠的批注。光标在段间空行时，批注插在那两段之间。标题根据保存的内容生成，例如「单词问答：potential」。点击标题即可展开。
 
-保存 Claudian 的 Codex 回复时，默认用已登录的本机 Codex 单独拟标题。可在 Note Digest 设置中关闭 Codex 或开启 DeepSeek 备选。模型不可用时，插件用本地标题保存批注。
+在 **设置 → Note Digest → 批注标题** 可以管理两种模型来源。
+
+- **用 DeepSeek API Key 生成批注标题（备选）**默认关闭。开启后，会话模型无法生成标题时，使用「AI 服务」中选定的 DeepSeek 密钥。
+- **用 Claudian 会话模型生成批注标题**默认开启。当前支持 Codex，使用已登录的本机 Codex 和该会话选中的模型单独拟标题。想接入其他 Claudian 提供商，可以 fork 项目扩展会话识别和标题请求。 [会话模型识别](src/claudian-callout.ts) · [Codex 标题请求](src/codex-callout-title.ts)
+
+模型都不可用时，插件用本地标题保存批注。
 
 <!-- Claudian 联动截图可以补在这里。 -->
 
@@ -150,7 +157,7 @@ Note Digest 可以独立使用，也可以与其他插件配合，把阅读时�
 
 ## 隐私与 AI 服务
 
-- 翻译、语境解释和摘要使用自行配置的 DeepSeek 密钥。批注起标题使用独立的本机 Codex 请求，输入限于这轮可见的提问和回答。DeepSeek 备选默认关闭。模型请求可能消耗额度。
+- 翻译、语境解释和摘要使用自行配置的 DeepSeek 密钥。保存 Claudian 的 Codex 回复时，默认通过本机 Codex 单独拟标题。开启 DeepSeek 备选后，会话模型无法生成标题时会请求 DeepSeek。两种标题请求的输入都限于这轮可见的提问和回答。模型请求可能消耗额度。
 - 主动翻译、解释或摘要时，发送所选文本及必要的有界上下文到 `api.deepseek.com`，不扫描全库发送。长选区等待点击操作后才发请求。
 - **Digest 全文**按节发送当前文章正文，跳过笔记属性、文首摘要、已加入的分节译文和文末学习区。超长文章的分篇预览在本机完成，开始处理指定篇后才请求对应内容。文末补充可主动请求翻译。
 - 密钥通过 Obsidian SecretStorage 读取；插件数据只保存密钥名称、收藏内容及来源信息，不保存明文密钥。
