@@ -1,5 +1,11 @@
+import { parseMarkdown } from './markdown-source';
+
 const maxTitleLength = 48;
-const comparison = /辨析|区别|差别|对比|difference between|vs\.?\s/i;
+const maxComparisonTitleLength = 80;
+const explicitComparison = /\bdifference between\b|\b(?:vs\.?|versus)\s/i;
+const comparison = /辨析|区别|差别|差异|对比|相似|类似|\b(?:compare|similar)\b/i;
+const englishPhrase = /[a-z]+(?:[-'’][a-z]+)*(?: [a-z]+(?:[-'’][a-z]+)*)*/gi;
+const termConnector = /^(?:这个词|这个短语)?\s*(?:[,，、/]|和|与|跟|以及|及)$/;
 const grammar = /句[型式]|句子结构|主干|语法|从句|宾语|并列|倒装|时态|介词|物主/;
 const vocabulary = /单词|这个词|词义|词性|名词|动词|形容词|副词|发音|拼写|怎么说|什么意思|意思是/;
 
@@ -29,17 +35,50 @@ function concise(title: string): string {
   return atWordEnd.trimEnd() + '…';
 }
 
-function comparisonTitle(prompt: string, replies: string[]): string | undefined {
-  for (const line of [prompt, ...replies]) {
-    const pair = line.match(/\b([a-z][a-z'-]+)\s+vs\.?\s+([a-z][a-z'-]+)\b/i) ??
-      line.match(/\bdifference between ([a-z][a-z'-]+) and ([a-z][a-z'-]+)\b/i);
-    if (pair) return `词义辨析：${pair[1].toLowerCase()} vs. ${pair[2].toLowerCase()}`;
+function isComparison(text: string): boolean {
+  return comparison.test(text) || explicitComparison.test(text);
+}
+
+function comparisonTerms(text: string): string[] | undefined {
+  const topic = text
+    .replace(/^(?:(?:what(?:['’]s| is) the )?difference between|(?:can you )?compare)\s+/i, '')
+    .replace(/\s*[,，:：.]\s*(?:what(?:['’]s| is) the difference|are they similar|how do they differ)[?？]?$/i, '')
+    .replace(/([,，、])\s*(?:and|or)\s+/gi, '$1')
+    .replace(/\s+(?:and|or|vs\.?|versus)\s+/gi, '、');
+  const phrases = [...topic.matchAll(englishPhrase)];
+  if (phrases.length < 2 || phrases.some(([phrase]) => phrase.split(' ').length > 5)) return;
+  for (let index = 1; index < phrases.length; index++) {
+    const previous = phrases[index - 1];
+    const between = topic.slice(previous.index + previous[0].length, phrases[index].index).replace(/["“”‘’「」『』]/g, '').trim();
+    if (!termConnector.test(between)) return;
   }
-  if (!comparison.test([prompt, ...replies].join(' '))) return;
-  for (const line of [prompt, ...replies]) {
-    const words = englishWords(line);
-    if (words.length === 2) return `词义辨析：${words.join(' vs. ')}`;
+  const terms = [...new Set(phrases.map(([phrase]) => phrase.toLowerCase()))];
+  if (terms.length >= 2) return terms;
+}
+
+function answerComparisonTerms(answer: string): string[] | undefined {
+  // Use a whole list of labeled terms. Words within one label are one subject.
+  for (const block of parseMarkdown(answer).children) {
+    if ((block.position?.start.offset ?? 1600) >= 1600) break;
+    if (block.type !== 'list' || block.children.length < 2) continue;
+    const terms = block.children.map(item => {
+      const start = item.children[0]?.position?.start.offset;
+      if (item.children[0]?.type !== 'paragraph' || start === undefined) return;
+      const line = plainText(answer.slice(start, start + 160).split(/\r?\n/, 1)[0]);
+      const label = /^([a-z][a-z '’-]*)\s*(?:[：:]|[（(][^）)]+[）)]\s*[：:]?)/i.exec(line);
+      return label?.[1].trim().toLowerCase();
+    });
+    if (terms.every((term): term is string => Boolean(term)) && new Set(terms).size === terms.length) return terms;
   }
+}
+
+function comparisonTitle(prompt: string, replies: string[], answer: string): string | undefined {
+  if (!isComparison([prompt, ...replies].join(' '))) return;
+  const terms = comparisonTerms(prompt) ?? answerComparisonTerms(answer) ??
+    replies.filter(line => explicitComparison.test(line)).map(comparisonTerms).find(Boolean);
+  if (!terms) return;
+  const title = `词义辨析：${terms.join(terms.length === 2 ? ' vs. ' : ' / ')}`;
+  return Array.from(title).length <= maxComparisonTitleLength ? title : '词义辨析';
 }
 
 function structureTitle(prompt: string, replies: string[]): string | undefined {
@@ -70,11 +109,15 @@ function vocabularyTitle(prompt: string, replies: string[], hasQuestion: boolean
 }
 
 /** Derive a short title from saved text without another model request. */
-export function claudianTitle(note: {question?: string; answer: string}, sourceText: string): string {
-  const prompt = openingLines(note.question ?? '').join(' ');
+export function claudianTitle(note: {question?: string; answer: string; titleQuestion?: string}, sourceText: string): string {
+  const prompt = openingLines(note.question ?? note.titleQuestion ?? '').join(' ');
   const replies = openingLines(note.answer);
-  const title = structureTitle(prompt, replies) ?? comparisonTitle(prompt, replies) ??
-    vocabularyTitle(prompt, replies, note.question !== undefined);
+  const compared = comparisonTitle(prompt, replies, note.answer);
+  if (compared && isComparison(prompt)) return compared;
+  const structure = structureTitle(prompt, replies);
+  if (structure) return concise(structure);
+  if (compared) return compared;
+  const title = vocabularyTitle(prompt, replies, note.question !== undefined);
   if (title) return concise(title);
 
   for (const line of replies) {
@@ -84,5 +127,5 @@ export function claudianTitle(note: {question?: string; answer: string}, sourceT
       return concise(opening);
     }
   }
-  return concise(prompt || plainText(sourceText) || replies[0] || '学习批注');
+  return concise((note.question && prompt) || plainText(sourceText) || replies[0] || '学习批注');
 }

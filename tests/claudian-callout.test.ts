@@ -154,6 +154,57 @@ test('titles use the vocabulary, comparison, or sentence structure in the saved 
   }, ''), '句子结构：consider A, not just B');
 });
 
+test('comparison titles keep complete phrases in question order in both save modes', () => {
+  const question = 'Cognitive load, cognitive burden, cognitive demand, 是不是比较类似？';
+  const answer = [
+    '对，三个词都跟「费脑」有关。可以这样抓住区别：**demand 是任务提出的要求，load 是这些要求占用了多少脑力，burden 则强调这份负担让人吃力。**',
+    '',
+    '拿刚才学日语的 **は** 和 **が** 来说：',
+    '',
+    '- **cognitive demands（认知要求）**：学生得同时留意句子的主题、上下文和说话者想强调什么。',
+    '- **cognitive load（认知负荷）**：同时处理这些信息会占用工作记忆。',
+    '- **cognitive burden（认知负担）**：如果还得来回翻页，就更费劲了。',
+  ].join('\n');
+  const dom = new JSDOM('<div class="claudian-messages"><div class="claudian-message" data-role="assistant" data-message-id="a"><div class="claudian-message-actions"><button class="claudian-text-copy-btn"></button></div></div></div>');
+  const messagesEl = dom.window.document.querySelector<HTMLElement>('.claudian-messages')!;
+  const row = messagesEl.querySelector<HTMLElement>('[data-message-id="a"]')!;
+  const messages = [
+    {id: 'q', role: 'user', content: 'Private context', displayContent: question, turnId: 'first'},
+    {id: 'a', role: 'assistant', content: answer, turnId: 'first'},
+  ];
+  const view = {getActiveTab: () => ({dom: {messagesEl}, state: {messages}})};
+  const source = 'One paragraph.';
+  const position = {path: 'Article.md', source, offset: 0};
+  const title = '词义辨析：cognitive load / cognitive burden / cognitive demand';
+
+  const exchangeCallout = insertClaudianCallout(source, position, readClaudianNote(view, row, 'exchange')!);
+  const answerCallout = insertClaudianCallout(source, position, readClaudianNote(view, row, 'answer')!);
+  assert.equal(exchangeCallout.split('\n')[2], `> [!question]- ${title}`);
+  assert.equal(answerCallout.split('\n')[2], `> [!note]- ${title}`);
+  assert.ok(exchangeCallout.includes(question));
+  assert.ok(!answerCallout.includes(question));
+
+  messages[0].turnId = 'different';
+  const answerWithoutQuestion = readClaudianNote(view, row, 'answer')!;
+  assert.deepEqual(answerWithoutQuestion, {answer});
+  assert.equal(claudianTitle(answerWithoutQuestion, ''), '词义辨析：cognitive demands / cognitive load / cognitive burden');
+});
+
+test('a comparison uses explicit phrase boundaries rather than two words in the same label', () => {
+  assert.equal(claudianTitle({
+    question: 'What is the difference between working memory and long-term memory?',
+    answer: '它们的区别主要在存储时间。',
+  }, ''), '词义辨析：working memory vs. long-term memory');
+  assert.equal(claudianTitle({answer: '**Working memory vs. long-term memory**\n\n两者的区别主要在存储时间。'}, ''),
+    '词义辨析：working memory vs. long-term memory');
+  assert.equal(claudianTitle({
+    question: 'Working memory, short-term memory, and long-term memory, are they similar?',
+    answer: 'They refer to different functions.',
+  }, ''), '词义辨析：working memory / short-term memory / long-term memory');
+  assert.equal(claudianTitle({answer: '可以从下面的区别入手。\n\n- **cognitive demands（认知要求）**：任务要求处理的信息。'}, ''),
+    '可以从下面的区别入手');
+});
+
 test('an unfamiliar topic uses a short one-line title and keeps its full reply', () => {
   const source = 'One paragraph.';
   const selection = snapshot('Article.md', source, source);
@@ -175,7 +226,7 @@ test('keeps embeds, code queries, and HTML in a reply inert', () => {
   assert.ok(changed.includes('&#96;&#96;&#96;dataviewjs'));
 });
 
-test('both buttons save content from the clicked historical reply, and only the Q&A button uses the question', async () => {
+test('both buttons use the clicked historical reply and only the Q&A body includes the question', async () => {
   const dom = new JSDOM('<div class="claudian-messages"><div class="claudian-message" data-role="assistant" data-message-id="a1"><div class="claudian-message-actions"></div></div></div>');
   const messagesEl = dom.window.document.querySelector<HTMLElement>('.claudian-messages')!;
   const row = messagesEl.querySelector<HTMLElement>('[data-message-id="a1"]')!;
@@ -200,21 +251,21 @@ test('both buttons save content from the clicked historical reply, and only the 
   const buttons = Array.from(row.querySelectorAll<HTMLButtonElement>(selector));
   assert.deepEqual(buttons.map(button => button.textContent), ['将问答存为批注', '仅答案存为批注']);
   buttons.forEach(button => button.click());
-  assert.deepEqual(saved, [exchange, {answer: exchange.answer}]);
+  assert.deepEqual(saved, [exchange, {answer: exchange.answer, titleQuestion: exchange.question}]);
   assert.equal(readClaudianNote({getActiveTab: () => ({dom: {messagesEl: messagesEl.cloneNode()}})}, row, 'answer'), undefined);
 
   messages[0].displayContent = '很长的提问'.repeat(10_000);
   const source = 'One paragraph.\n\nTranslation.';
   const selection = snapshot('Article.md', source, 'One paragraph.');
   const contents = readClaudianNote(view, row, 'answer')!;
-  assert.deepEqual(contents, {answer: exchange.answer});
+  assert.deepEqual(contents, {answer: exchange.answer, titleQuestion: messages[0].displayContent});
   const result = insertClaudianCallout(source, selection, contents);
   assert.match(result, /^One paragraph\.\n\n> \[!note\]- A 是名词短语\n> \*\*是的。\*\*/);
   assert.doesNotMatch(result, /很长的提问|我的提问/);
   assert.ok(result.endsWith('\n\nTranslation.'));
 
   messages.shift();
-  assert.deepEqual(readClaudianNote(view, row, 'answer'), contents);
+  assert.deepEqual(readClaudianNote(view, row, 'answer'), {answer: exchange.answer});
   assert.equal(readClaudianNote(view, row, 'exchange'), undefined);
   cleanup();
   assert.equal(row.querySelector(selector), null);

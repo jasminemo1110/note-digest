@@ -30,7 +30,7 @@ interface ClaudianView {
   getActiveTab?(): {dom?: {messagesEl?: HTMLElement}; state?: {messages?: ChatMessage[]}} | null;
 }
 
-export interface ClaudianNote { question?: string; answer: string }
+export interface ClaudianNote { question?: string; answer: string; titleQuestion?: string }
 export type ClaudianCalloutPosition = SelectionSnapshot | {path: string; source: string; offset: number};
 
 function responseActions(message: Element): Element | null {
@@ -58,8 +58,6 @@ export function readClaudianNote(view: object, message: HTMLElement, mode: Claud
     answer = blocks.slice(start).filter(block => block.type === 'text').map(block => block.content ?? '').join('\n\n');
   }
   if (typeof answer !== 'string' || !answer.trim()) return;
-  if (mode === 'answer') return {answer};
-
   let question: ChatMessage | undefined;
   for (let i = index - 1; i >= 0; i--) {
     if (messages[i].role === 'user' && !messages[i].isRebuiltContext) {
@@ -67,8 +65,11 @@ export function readClaudianNote(view: object, message: HTMLElement, mode: Claud
       break;
     }
   }
-  if (!question || question.isInterrupt || (question.turnId && response.turnId && question.turnId !== response.turnId)) return;
-  const questionText = typeof question.displayContent === 'string' ? question.displayContent : visibleQuestion(message, question.id);
+  const questionText = question && !question.isInterrupt &&
+    !(question.turnId && response.turnId && question.turnId !== response.turnId)
+    ? (typeof question.displayContent === 'string' ? question.displayContent : visibleQuestion(message, question.id))
+    : undefined;
+  if (mode === 'answer') return questionText?.trim() ? {answer, titleQuestion: questionText} : {answer};
   if (questionText?.trim()) return {question: questionText, answer};
 }
 
