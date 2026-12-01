@@ -27,10 +27,13 @@ interface ChatMessage {
 }
 
 interface ClaudianView {
-  getActiveTab?(): {dom?: {messagesEl?: HTMLElement}; state?: {messages?: ChatMessage[]}} | null;
+  getActiveTab?(): {
+    dom?: {messagesEl?: HTMLElement}; state?: {messages?: ChatMessage[]}; providerId?: string;
+    ui?: {modelSelector?: {callbacks?: {getSettings?(): {model?: string}}}};
+  } | null;
 }
 
-export interface ClaudianNote { question?: string; answer: string; titleQuestion?: string }
+export interface ClaudianNote { question?: string; answer: string; titleQuestion?: string; generatedTitle?: string }
 export type ClaudianCalloutPosition = SelectionSnapshot | {path: string; source: string; offset: number};
 
 function responseActions(message: Element): Element | null {
@@ -79,6 +82,13 @@ function visibleQuestion(response: HTMLElement, id: string): string | undefined 
     if (row.getAttribute('data-message-id') !== id) return;
     return row.querySelector<HTMLElement>(':scope > .claudian-message-content > .claudian-text-block')?.innerText;
   }
+}
+
+export function readClaudianCodexModel(view: object): {model?: string} | undefined {
+  const tab = (view as ClaudianView).getActiveTab?.();
+  if (tab?.providerId !== 'codex') return;
+  try { return {model: tab.ui?.modelSelector?.callbacks?.getSettings?.().model}; }
+  catch { return {}; }
 }
 
 /** Observe only Claudian's pane. Its own final copy action signals a completed reply. */
@@ -139,7 +149,7 @@ function formatClaudianCallout(note: ClaudianNote, sourceText: string, newline: 
   if (question?.trim() === '' || !answer.trim() || (question?.length ?? 0) + answer.length > 40_000) {
     throw new Error(`${label}为空或过长，无法插入。`);
   }
-  const title = escapeMarkdown(claudianTitle(note, sourceText)).replace(/[%$^]/g, char => `&#${char.charCodeAt(0)};`);
+  const title = escapeMarkdown(note.generatedTitle ?? claudianTitle(note, sourceText)).replace(/[%$^]/g, char => `&#${char.charCodeAt(0)};`);
   const header = question === undefined ? '> [!note]- ' : '> [!question]- ';
   const body = (question === undefined ? [
     quoteLines(answer, newline),

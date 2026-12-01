@@ -1,6 +1,6 @@
 import { ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
-import { digest, summarizeArticle, translateArticlePart, translateParagraphs } from './provider';
+import { digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs } from './provider';
 import { articleFileSource, articleFinished, overviewInsertion, planArticleSummary, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
@@ -12,8 +12,10 @@ import { articleBody, locateAnchor, SECTION_TRANSLATION_CALLOUT, SUMMARY_CALLOUT
 import type { DigestResult } from './core';
 import { articleRange, isSelectionControl, readingShortcut, sidebarSelection } from './reading-actions';
 import type { RenderedSection, TableCellPosition } from './markdown-source';
-import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianNote, watchClaudian, type ClaudianCalloutPosition, type ClaudianSaveMode } from './claudian-callout';
+import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianCodexModel, readClaudianNote, watchClaudian, type ClaudianCalloutPosition, type ClaudianSaveMode } from './claudian-callout';
 import { appendClaudianDraft, getClaudian } from './claudian-draft';
+import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
+import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
@@ -36,6 +38,7 @@ export default class NoteDigestPlugin extends Plugin {
   private selectionActions?: HTMLElement;
   private calloutSource?: {view: MarkdownView; file: TFile; position: Promise<ClaudianCalloutPosition | undefined>};
   private calloutBusy = false;
+  private calloutTitleRequest?: AbortController;
   private claudianPanes = new Map<HTMLElement, () => void>();
   private recentClaudianLeaf?: WorkspaceLeaf;
   async onload(): Promise<void> {
@@ -153,6 +156,7 @@ export default class NoteDigestPlugin extends Plugin {
   }
   onunload(): void {
     this.stopped = true; this.generation++; this.removeSelectionActions();
+    this.calloutTitleRequest?.abort();
     for (const cleanup of this.claudianPanes.values()) cleanup();
     this.claudianPanes.clear();
     this.calloutSource = undefined;
@@ -294,7 +298,10 @@ export default class NoteDigestPlugin extends Plugin {
       if (!note) throw new Error(mode === 'exchange'
         ? '无法读取这轮完整问答。请确认回复已完成，并在对话中显示对应提问。'
         : '无法读取这条答案。请确认回复已完成。');
-      const wordNote = activeFile && this.collection.isWordNote(activeFile.path);
+      const titleSettings = this.collection.calloutTitles;
+      const model = titleSettings.codex ? readClaudianCodexModel(view) : undefined;
+      const codex = model && {...getClaudian(this.app)?.settings?.providerConfigs?.codex, ...model};
+      const wordNote = !!activeFile && this.collection.isWordNote(activeFile.path);
       // The sidebar may take focus before save, so keep the last position captured in the note.
       const live = window.getSelection();
       const selectionView = this.articleViewForSelection(live);
@@ -305,48 +312,67 @@ export default class NoteDigestPlugin extends Plugin {
           (!wordNote || (editorView.file === activeFile && editorView.editor.getSelection()))) {
         this.setCalloutSource(editorView, live);
       }
-      const anchor = this.calloutSource;
-      if (wordNote) {
-        const target = anchor?.file === activeFile ? anchor : undefined;
-        const path = activeFile.path;
-        const position = await target?.position;
-        if (target && (!position || ('text' in position && !canCollectSelection(position)))) {
-          throw new Error('无法确认词卡上的位置，请重新选中例句或放置光标。');
-        }
-        await this.storage.update(path, current => {
-          if (this.stopped || activeFile.path !== path || this.app.workspace.getActiveFile() !== activeFile) {
-            throw new Error('目标词卡已切换，请重新打开要保存的词卡。');
-          }
-          if (target && (this.calloutSource !== target || target.view.file !== activeFile || position?.path !== path ||
-              ('offset' in position && target.view.getMode() !== 'source'))) {
-            throw new Error('词卡上的批注位置已变化，请重新选择。');
-          }
-          if (current === null) throw new Error('目标词卡已不存在。');
-          return position ? insertClaudianCalloutInWordNote(current, position, note) : appendClaudianCalloutToWordNote(current, note);
-        });
-        new Notice(`已将折叠${label}保存到「${activeFile.basename}」${position ? '选定位置' : '笔记末尾'}。`);
-        return;
-      }
       const locate = '请先在原文中选中一句话，或在编辑模式放置光标。';
-      if (!anchor) throw new Error(locate);
-      const position = await anchor.position;
-      if (!position || ('text' in position && !canCollectSelection(position))) throw new Error(locate);
-      const cursor = 'offset' in position;
-      const {file} = anchor;
+      const anchor = this.calloutSource;
+      const target = wordNote && anchor?.file !== activeFile ? undefined : anchor;
+      const file = wordNote ? activeFile : target?.file;
+      if (!file) throw new Error(locate);
+      const path = file.path;
+      const position = await target?.position;
+      if ((!wordNote || target) && (!position || ('text' in position && !canCollectSelection(position)))) {
+        throw new Error(wordNote ? '无法确认词卡上的位置，请重新选中例句或放置光标。' : locate);
+      }
+      const cursor = position && 'offset' in position;
       const verifySource = () => {
-        if (this.stopped || this.calloutSource !== anchor || anchor.view.file !== file || file.path !== position.path ||
-            this.app.workspace.getActiveFile() !== file || (cursor && anchor.view.getMode() !== 'source')) {
-          throw new Error('批注位置已变化，请重新选择原句或放置光标。');
+        if (this.stopped || this.app.workspace.getActiveFile() !== file || file.path !== path ||
+            (target && (this.calloutSource !== target || target.view.file !== file || position?.path !== path ||
+              (cursor && target.view.getMode() !== 'source')))) {
+          throw new Error(wordNote ? '词卡上的批注位置已变化，请重新选择。' : '批注位置已变化，请重新选择原句或放置光标。');
         }
       };
       verifySource();
-      await this.storage.update(position.path, current => {
+      const insert = (current: string) => {
+        if (wordNote) return position ? insertClaudianCalloutInWordNote(current, position, note) : appendClaudianCalloutToWordNote(current, note);
+        if (!position) throw new Error(locate);
+        return insertClaudianCallout(current, position, note);
+      };
+      const question = note.question ?? note.titleQuestion;
+      let titleSource = '';
+      if ((codex || titleSettings.deepSeek) && (question?.length ?? 0) + note.answer.length <= 40_000) {
+        // Avoid a request for a duplicate, invalid, or stale insertion. Verify again at the atomic write.
+        const source = await this.storage.read(path);
+        verifySource();
+        if (source === null) throw new Error('批注目标文件已不存在。');
+        insert(source);
+        const input: CalloutTitleInput = question === undefined ? {answer: note.answer} : {question, answer: note.answer};
+        const operation = new AbortController();
+        this.calloutTitleRequest = operation;
+        const status = new Notice('正在生成批注标题…', 0);
+        try {
+          const result = await resolveCalloutTitle(input,
+            codex ? data => requestCodexCalloutTitle(data, codex, operation.signal) : undefined,
+            titleSettings.deepSeek ? data => {
+              verifySource();
+              operation.signal.throwIfAborted();
+              const key = this.collection.calloutTitles.deepSeek && this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
+              return key ? requestDeepSeekCalloutTitle(data, key, requestUrl) : Promise.resolve(undefined);
+            } : undefined);
+          note.generatedTitle = result.title;
+          titleSource = result.provider ? `（${result.provider} 标题）` : '（本地标题）';
+        } finally {
+          status.hide();
+          this.calloutTitleRequest = undefined;
+        }
+      }
+      verifySource();
+      await this.storage.update(path, current => {
         verifySource();
         if (current === null) throw new Error('原文文件已不存在。');
-        return insertClaudianCallout(current, position, note);
+        return insert(current);
       });
-      if (this.calloutSource === anchor) this.calloutSource = undefined;
-      new Notice(`已在${cursor ? '光标对应位置' : '原句下方'}插入折叠${label}。`);
+      if (!wordNote && this.calloutSource === anchor) this.calloutSource = undefined;
+      new Notice(wordNote ? `已将折叠${label}保存到「${file.basename}」${position ? '选定位置' : '笔记末尾'}${titleSource}。`
+        : `已在${cursor ? '光标对应位置' : '原句下方'}插入折叠${label}${titleSource}。`);
     } catch (error) { new Notice(error instanceof Error ? error.message : `写入${label}失败。`); }
     finally { this.calloutBusy = false; }
   }

@@ -8,6 +8,7 @@ interface ClaudianView {
 
 interface ClaudianPlugin {
   views?: {activateView?(): Promise<void>};
+  settings?: {providerConfigs?: {codex?: {cliPath?: string; environmentVariables?: string}}};
 }
 
 export interface ClaudianExcerpt {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { appendClaudianCalloutToWordNote, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianNote, watchClaudian } from '../src/claudian-callout';
-import { claudianTitle } from '../src/claudian-title';
+import { appendClaudianCalloutToWordNote, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianCodexModel, readClaudianNote, watchClaudian } from '../src/claudian-callout';
+import { claudianTitle, resolveCalloutTitle, validateGeneratedCalloutTitle } from '../src/claudian-title';
 import { snapshot } from '../src/core';
 import { separateWordNoteCallouts } from '../src/word-note-callouts';
 import { parseMarkdown } from '../src/markdown-source';
@@ -203,6 +203,39 @@ test('a comparison uses explicit phrase boundaries rather than two words in the 
   }, ''), '词义辨析：working memory / short-term memory / long-term memory');
   assert.equal(claudianTitle({answer: '可以从下面的区别入手。\n\n- **cognitive demands（认知要求）**：任务要求处理的信息。'}, ''),
     '可以从下面的区别入手');
+});
+
+test('generated titles preserve clearly enumerated or quoted comparison subjects', () => {
+  const input = {question: 'Cognitive load, cognitive burden, cognitive demand, 是不是类似？', answer: '三者有区别。'};
+  assert.throws(() => validateGeneratedCalloutTitle({title: 'cognitive load 与 cognitive demand 的区别'}, input), /缺少/);
+  assert.throws(() => validateGeneratedCalloutTitle({title: '词义辨析\n> [!note]'}, input), /格式/);
+  assert.throws(() => validateGeneratedCalloutTitle({title: '中'.repeat(81)}, input), /格式/);
+  assert.equal(validateGeneratedCalloutTitle({title: 'cognitive load、cognitive burden 与 cognitive demand 的区别'}, input),
+    'cognitive load、cognitive burden 与 cognitive demand 的区别');
+
+  const quoted = {question: '`pros and cons` 和 “cost-benefit analysis” 有什么区别？', answer: '它们比较的内容和处理方式不同。'};
+  assert.equal(claudianTitle(quoted, ''), '词义辨析：pros and cons vs. cost-benefit analysis');
+  assert.throws(() => validateGeneratedCalloutTitle({title: 'pros / cons / cost-benefit analysis'}, quoted), /缺少/);
+  const generatedTitle = validateGeneratedCalloutTitle({title: 'pros and cons 与 cost-benefit analysis 的区别'}, quoted);
+  const source = 'One paragraph.';
+  const result = insertClaudianCallout(source, {path: 'Article.md', source, offset: 0}, {answer: quoted.answer, generatedTitle});
+  assert.equal(result.split('\n')[2], '> [!note]- pros and cons 与 cost\\-benefit analysis 的区别');
+  assert.ok(!result.includes(quoted.question));
+});
+
+test('use the selected Codex model and call the DeepSeek backup only when enabled and needed', async () => {
+  const selected = {getActiveTab: () => ({providerId: 'codex', ui: {modelSelector: {callbacks: {getSettings: () => ({model: 'openai-codex/gpt-6.2-sol'})}}}})};
+  assert.deepEqual(readClaudianCodexModel(selected), {model: 'openai-codex/gpt-6.2-sol'});
+  assert.equal(readClaudianCodexModel({getActiveTab: () => ({providerId: 'claude'})}), undefined);
+  const input = {answer: '这里用了现在分词。'};
+  const requests: string[] = [];
+  const deepSeek = async () => { requests.push('DeepSeek'); return '现在分词的用法'; };
+  const failedCodex = async () => { requests.push('Codex'); throw new Error('命令超时'); };
+  assert.deepEqual(await resolveCalloutTitle(input, async () => '现在分词', deepSeek), {title: '现在分词', provider: 'Codex'});
+  assert.deepEqual(requests, []);
+  assert.deepEqual(await resolveCalloutTitle(input, failedCodex), {});
+  assert.deepEqual(await resolveCalloutTitle(input, failedCodex, deepSeek), {title: '现在分词的用法', provider: 'DeepSeek'});
+  assert.deepEqual(requests, ['Codex', 'Codex', 'DeepSeek']);
 });
 
 test('an unfamiliar topic uses a short one-line title and keeps its full reply', () => {

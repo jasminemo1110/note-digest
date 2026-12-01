@@ -25,7 +25,11 @@ export interface LearningRecord {
   wordNote?: WordNote;
 }
 type LearningCard = Pick<LearningRecord, 'id' | 'kind' | 'anchor' | 'result' | 'originalContext'>;
-export interface CollectionData { version: 1; secretName: string; documents: SourceDocument[]; records: LearningRecord[]; sidebarWords?: SidebarWord[] }
+interface CalloutTitleSettings { codex: boolean; deepSeek: boolean }
+export interface CollectionData {
+  version: 1; secretName: string; documents: SourceDocument[]; records: LearningRecord[]; sidebarWords?: SidebarWord[];
+  calloutTitles?: Partial<CalloutTitleSettings>;
+}
 export interface StoragePort {
   read(path: string): Promise<string | null>;
   /** Must synchronously transform current content, or exclusively create when absent. */
@@ -119,7 +123,13 @@ export function loadCollection(input: unknown): CollectionData {
       !HASH.test(card.id) || recordIds.has(card.id) || !validWordNote(card.note)) || new Set(sidebarWords.map(card => card.id)).size !== sidebarWords.length)) {
     throw new Error('侧栏收藏数据损坏。');
   }
-  return structuredClone({version: 1 as const, secretName: data.secretName, documents, records, ...(sidebarWords && {sidebarWords})});
+  const options = data.calloutTitles as Partial<CalloutTitleSettings> | undefined;
+  const calloutTitles = {
+    ...(typeof options?.codex === 'boolean' && {codex: options.codex}),
+    ...(typeof options?.deepSeek === 'boolean' && {deepSeek: options.deepSeek}),
+  };
+  return structuredClone({version: 1 as const, secretName: data.secretName, documents, records,
+    ...(sidebarWords && {sidebarWords}), ...(Object.keys(calloutTitles).length && {calloutTitles})});
 }
 const quoted = (value: string) => escapeMarkdown(value).split(/\r?\n/).map(line => '> ' + line).join('\n');
 function commonUsagesMarkdown(result: DigestResult): string {
@@ -426,6 +436,9 @@ export class CollectionStore {
   }
   private async commit(next: CollectionData): Promise<void> { await this.port.persist(structuredClone(next)); this.data = structuredClone(next); }
   get secretName(): string { return this.data.secretName; }
+  get calloutTitles(): CalloutTitleSettings {
+    return {codex: this.data.calloutTitles?.codex ?? true, deepSeek: this.data.calloutTitles?.deepSeek ?? false};
+  }
   recordsFor(path: string, includeInactive = false): LearningRecord[] {
     const doc = this.data.documents.find(doc => doc.path === path);
     return doc ? structuredClone(this.data.records.filter(record => record.documentId === doc.id && (includeInactive
@@ -552,6 +565,9 @@ export class CollectionStore {
     });
   }
   setSecretName(name: string): Promise<void> { return this.queue(() => this.commit({...this.data, secretName: name})); }
+  setCalloutTitleProvider(provider: keyof CalloutTitleSettings, enabled: boolean): Promise<void> {
+    return this.queue(() => this.commit({...this.data, calloutTitles: {...this.data.calloutTitles, [provider]: enabled}}));
+  }
   rename(oldPath: string, newPath: string | null): Promise<void> {
     return this.queue(async () => {
       const next = structuredClone(this.data);

@@ -556,8 +556,13 @@ test('metadata failure prevents writes and does not poison later operations',asy
   f.failPersist(false);await f.store.save(select(),result,'word','note');assert.equal(f.store.recordsFor(path).length,1);
 });
 test('concurrent saves and settings update serialize without losing records or secrets reference',async()=>{
-  const f=fixture();await Promise.all([f.store.save(select(),result,'word','both'),f.store.setSecretName('deepseek-name'),f.store.save(select(),result,'word','both')]);
+  const f=fixture();
+  assert.deepEqual(f.store.calloutTitles, {codex: true, deepSeek: false});
+  await Promise.all([f.store.save(select(),result,'word','both'),f.store.setSecretName('deepseek-name'),
+    f.store.setCalloutTitleProvider('deepSeek', true), f.store.setCalloutTitleProvider('codex', false), f.store.save(select(),result,'word','both')]);
   assert.equal(f.durable().secretName,'deepseek-name');assert.equal(f.durable().records.length,1);
+  const reloaded = new CollectionStore(loadCollection(f.durable()), f.port);
+  assert.deepEqual(reloaded.calloutTitles, {codex: false, deepSeek: true});
 });
 test('source change, deleted source, translation-only word and generated learning area refuse save',async()=>{
   const f=fixture();f.files.set(path,source+' Changed');await assert.rejects(f.store.save(select(),result,'word','source'),/原文/);

@@ -1,10 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { digest, languageInstruction, type Transport } from '../src/provider';
+import { digest, languageInstruction, requestDeepSeekCalloutTitle, type Transport } from '../src/provider';
 import { snapshot } from '../src/core';
 import { ResultCache } from '../src/result-cache';
 const selected = snapshot('a.md', 'A compelling argument.', 'compelling');
 const credential = 'synthetic-test-value';
+
+test('the DeepSeek title request uses only the exchange and the configured key', async () => {
+  const input = {question: '「pros and cons」和「cost-benefit analysis」有什么区别？', answer: '前者列出优缺点，后者分析成本和收益。'};
+  const title = 'pros and cons 与 cost-benefit analysis 的区别';
+  assert.equal(await requestDeepSeekCalloutTitle(input, credential, async request => {
+    const body = JSON.parse(request.body as string);
+    assert.equal(request.url, 'https://api.deepseek.com/chat/completions');
+    assert.equal(request.headers?.Authorization, `Bearer ${credential}`);
+    assert.equal(body.max_tokens, 256);
+    assert.deepEqual(JSON.parse(body.messages[1].content), input);
+    return {status: 200, json: {choices: [{finish_reason: 'stop', message: {content: JSON.stringify({title})}}]}};
+  }), title);
+});
 
 test('temporary request includes bounded context and only returns validated fields', async () => {
   const transport: Transport = async request => {

@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const result = await build({
-  entryPoints: ['src/main.ts'], bundle: true, external: ['obsidian'],
+  entryPoints: ['src/main.ts'], bundle: true, external: ['obsidian', 'node:*'],
   format: 'cjs', target: 'es2022', outfile: 'main.js', logLevel: 'info', metafile: true,
 });
 const packages = new Set();
