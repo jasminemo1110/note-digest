@@ -11,7 +11,7 @@ export class DigestSettings extends PluginSettingTab {
         await this.plugin.collection.setSecretName(value ?? '');
       }));
     for (const [provider, name, description] of [
-      ['codex', '用 Codex 生成批注标题', '保存 Claudian 的 Codex 回复时，用本机 Codex 独立处理这轮可见的提问和回答。'],
+      ['codex', '用 Claudian 会话的 Codex 模型生成批注标题', '保存 Codex 会话的回复时，本机 Codex 使用该会话当前选中的模型，根据这轮可见的提问和回答单独拟标题。'],
       ['deepSeek', '用 DeepSeek 作为批注标题备选', 'Codex 起标题失败或未启用时，把这轮可见的提问和回答发送到 DeepSeek，使用上面选中的密钥。'],
     ] as const) {
       new Setting(this.containerEl).setName(name).setDesc(description)
