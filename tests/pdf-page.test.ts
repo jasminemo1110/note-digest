@@ -42,5 +42,30 @@ test('PDF pages with conflicting column order or no readable text use the existi
   assert.throws(() => pdfPageParagraphs(layerWith([
     ['Left column body', 30, 50, 130, 16], ['Right column body', 230, 50, 130, 16],
   ])), /划选/);
+  assert.throws(() => pdfPageParagraphs(layerWith([
+    ['A line in the left column', 30, 50, 148, 16], ['Left column continues here', 30, 71, 148, 16],
+    ['A line in the right column', 196, 50, 148, 16], ['Right column continues here', 196, 71, 148, 16],
+  ])), /划选/);
+  assert.throws(() => pdfPageParagraphs(layerWith([
+    ['A line in the left column', 30, 50, 148, 16], ['Left column continues here', 30, 73, 148, 16],
+    ['A line in the right column', 190, 61, 148, 16], ['Right column continues here', 190, 84, 148, 16],
+  ])), /划选/);
   assert.throws(() => pdfPageParagraphs(layerWith([])), /没有可读取的英文文字/);
+});
+
+test('single-column PDF paragraphs follow the visual order even if the chapter heading and DOI are emitted out of order', () => {
+  const layer = layerWith([
+    ['DOI: 10.0000/example', 172, 330, 120, 14],
+    ['A story about learning', 40, 100, 120, 16],
+    ['how the student worked.', 113, 130, 120, 16], ['We watched', 40, 131, 67, 16],
+    ['We gave the class time to think.', 40, 151, 230, 16],
+    ['They took notes.', 40, 172, 90, 16],
+    ['“This is my idea,” she said.', 60, 220, 155, 16],
+    ['“Can we try again?” he asked.', 80, 241, 170, 16],
+    ['The next thing he noticed was', 40, 289, 210, 16],
+    ['INTRODUCTION', 40, 20, 170, 28],
+  ]);
+  assert.deepEqual(pdfPageParagraphs(layer), ['INTRODUCTION', 'A story about learning',
+    'We watched how the student worked. We gave the class time to think. They took notes.',
+    '“This is my idea,” she said.', '“Can we try again?” he asked.', 'The next thing he noticed was', 'DOI: 10.0000/example']);
 });
