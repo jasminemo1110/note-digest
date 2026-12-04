@@ -35,6 +35,50 @@ test('temporary request includes bounded context and only returns validated fiel
   });
 });
 
+test('multi-sentence translation retries a title-only answer and preserves source order and paragraph breaks', async () => {
+  const before = 'Previous paragraph. ';
+  const text = 'Teaching Together examines an old question. What makes an explanation clear?\n\nIt follows three learners.';
+  const after = ' Following paragraph.';
+  const selection = {text, context:before + text + after, contextOffset:before.length};
+  const cache = new ResultCache({load:() => null, save:() => {}});
+  let calls = 0;
+  const transport: Transport = async ({body}) => {
+    const [system, user] = JSON.parse(body as string).messages;
+    assert.deepEqual(JSON.parse(user.content), {sentences:[
+      {id:0, text:'Teaching Together examines an old question.'},
+      {id:1, text:'What makes an explanation clear?'},
+      {id:2, text:'It follows three learners.'},
+    ],before,after});
+    const first = ++calls === 1;
+    if (!first) assert.match(system.content, /Check the provided ids/);
+    const result = first ? {translation:'《一起教学》'} : {translations:[
+      {id:2, translation:'这本书记录了三位学习者的经历。'},
+      {id:0, translation:'《一起教学》探讨了一个由来已久的问题。'},
+      {id:1, translation:'怎样才能把一件事讲清楚？'},
+    ]};
+    return {status:200, json:{choices:[{finish_reason:'stop', message:{content:JSON.stringify(result)}}]}};
+  };
+  const run = () => digest(selection, 'translate', credential, transport, {cache});
+  const expected = {translation:'《一起教学》探讨了一个由来已久的问题。怎样才能把一件事讲清楚？\n\n这本书记录了三位学习者的经历。'};
+  assert.deepEqual(await run(), expected);
+  assert.deepEqual(await run(), expected);
+  assert.equal(calls, 2);
+});
+
+test('missing or duplicate sentence translations never replace the full result or enter the cache', async () => {
+  const saved = new Map<string, unknown>();
+  const cache = new ResultCache({load:key => saved.get(key), save:(key, value) => { saved.set(key, value); }});
+  let calls = 0;
+  const result = digest({text:'A listener asks a question. The teacher waits.', context:''}, 'translate', credential, async () => {
+    const translations = [{id:0, translation:'听者问了一个问题。'}];
+    if (++calls === 2) translations.push(translations[0]);
+    return {status:200, json:{choices:[{finish_reason:'stop', message:{content:JSON.stringify({translations})}}]}};
+  }, {cache});
+  await assert.rejects(result, /未返回完整的逐句译文/);
+  assert.equal(calls, 2);
+  assert.equal(saved.size, 0);
+});
+
 test('IPA is requested only for a single word and validated before being shown or cached', async () => {
   const natural = snapshot('a.md', 'Natural recovery', 'Natural ');
   const phrase = snapshot('a.md', 'Natural recovery', 'Natural recovery');

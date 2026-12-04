@@ -1,7 +1,8 @@
 import type { RequestUrlParam, RequestUrlResponse } from 'obsidian';
 import { articleTranslationParagraphs, MAX_SECTIONS, sectionSource, type ArticlePart, type ArticleSummary, type SectionSummary } from './article-summary';
 import type { ResultRequest } from './result-cache';
-import type { ParagraphTranslation } from './reading-layout';
+import { isLongSelection, type ParagraphTranslation } from './reading-layout';
+import { paragraphRanges } from './anchors';
 import { calloutTitlePrompt, validateGeneratedCalloutTitle, type CalloutTitleInput } from './claudian-title';
 export type Transport = (request: RequestUrlParam) => Promise<Pick<RequestUrlResponse, 'status' | 'json'>>;
 import { isEnglishWord, isExpressionTitle, locateContextExpression, MAX_COMMON_USAGES, MAX_DICTIONARY_SENSES, MAX_WORD_FAMILY, selectedContext, validateResult, type Action, type ContextExpression, type ContextSelection, type DigestResult, type SelectionSnapshot, type SourceLanguage } from './core';
@@ -105,6 +106,13 @@ async function supplementWord(result: DigestResult, key: string, requestUrl: Tra
 
 export async function digest(selection: ContextSelection, action: Action, key: string,
   requestUrl: Transport, options?: ResultRequest): Promise<DigestResult> {
+  const wordTranslation = action === 'translate' && isEnglishWord(selection.text);
+  if (action === 'translate' && !wordTranslation) {
+    const sentences = passageSentences(selection.text);
+    if (sentences.length > 1 || isLongSelection(selection.text)) {
+      return translatePassage(selection, sentences, key, requestUrl, options);
+    }
+  }
   const fields = action === 'explain'
     ? 'translation, meaning (contextual sense and uncertainty), usage (natural usage), example (English example and Chinese translation)'
     : action === 'summarize' ? 'summary (a concise Chinese overview and key points of the selected text, with no invented facts)' : 'translation';
@@ -138,7 +146,6 @@ ${explanationLanguageRule}` : '';
   const focusedText = focus ? focus.before + selection.text + focus.after : selection.text;
   const hasSentence = action === 'explain' && /[.!?。！？]["'”’\])}]*$/u.test(focusedText.trimEnd()) &&
     (focusedText.match(/\p{Script=Latin}+/gu)?.length ?? 0) > 1;
-  const wordTranslation = action === 'translate' && isEnglishWord(selection.text);
   const wordTranslationRules = wordTranslation ?
     ' Keep the Chinese gloss on a single line. ' +
     'Also return wordPronunciation as an object with uk and us, each a single IPA transcription surrounded by slashes. ' +
@@ -202,6 +209,66 @@ async function requestJson<T>(key: string, requestUrl: Transport, prompt: string
   if (options?.cache) return options.cache.run([MODEL, prompt, input], validated, request, options);
   options?.onRequest?.();
   return validated(await request());
+}
+
+interface PassageSentence { text: string; start: number; end: number; paragraph: number }
+
+function passageSentences(text: string): PassageSentence[] {
+  const segmenter = new Intl.Segmenter('en', {granularity:'sentence'});
+  return paragraphRanges(text).flatMap(({start, end}, paragraph) =>
+    [...segmenter.segment(text.slice(start, end))].filter(({segment}) => segment.trim()).map(({segment, index}) => ({
+      text:segment.trim(), start:start + index, end:start + index + segment.length, paragraph,
+    })));
+}
+
+const passagePrompt = 'Translate every numbered English sentence or fragment into Simplified Chinese, including all clauses and details. ' +
+  'Text next to the selection is provided for context only. Preserve titles as part of their sentences and keep the original meaning and punctuation. ' +
+  'Return a JSON object with a translations array. Every item must contain its original numeric id and the complete translation string. ' +
+  'Return exactly one translation for every provided id.';
+
+async function translatePassage(selection: ContextSelection, sentences: PassageSentence[], key: string,
+  transport: Transport, options?: ResultRequest): Promise<DigestResult> {
+  if (!sentences.length) throw new Error('没有可翻译的文字。');
+  const offset = selection.contextOffset ?? selection.context.indexOf(selection.text);
+  const hasContext = offset >= 0 && selection.context.slice(offset, offset + selection.text.length) === selection.text &&
+    (selection.contextOffset !== undefined || selection.context.lastIndexOf(selection.text) === offset);
+  const context = hasContext ? selection.context : selection.text;
+  const base = hasContext ? offset : 0;
+  const paragraphs: string[] = [];
+  for (let first = 0; first < sentences.length;) {
+    const start = sentences[first].start;
+    let next = first + 1;
+    while (next < sentences.length && next - first < 24 && sentences[next].end - start <= 2400) next++;
+    const batch = sentences.slice(first, next);
+    const end = base + batch[batch.length - 1].end;
+    const from = base + start;
+    const input = {sentences:batch.map(({text}, id) => ({id,text})),
+      before:context.slice(Math.max(0,from - 600),from), after:context.slice(end,end + 600)};
+    const checked = await requestJson(key, transport, passagePrompt, input, value => {
+      try { return validateAlignedTranslations(value, batch.length); }
+      catch { throw new ResultFormatError('AI 未返回完整的逐句译文，请重试。'); }
+    }, options, {formatRetryPrompt: passagePrompt +
+        ' Check the provided ids before responding. A standalone title or a combined translation for the whole passage is incomplete.'});
+    for (const {id, translation} of checked.translations) {
+      const {paragraph} = batch[id];
+      paragraphs[paragraph] = (paragraphs[paragraph] ?? '') + translation;
+    }
+    first = next;
+  }
+  return validateResult({translation:paragraphs.filter(Boolean).join('\n\n')}, 'translate');
+}
+
+function validateAlignedTranslations(value: unknown, count: number) {
+  const items = (value as {translations?: unknown[]})?.translations;
+  if (!Array.isArray(items) || items.length !== count) throw new Error('译文数量异常。');
+  const ids = new Set<number>();
+  const checked = items.map(item => {
+    const {id, translation} = item as {id: number; translation: string};
+    if (!Number.isInteger(id) || id < 0 || id >= count || ids.has(id)) throw new Error('译文无法对应原文。');
+    ids.add(id);
+    return {id, translation: validateResult({translation}, 'translate').translation};
+  });
+  return {translations: checked.sort((left, right) => left.id - right.id)};
 }
 
 async function fetchJson(key: string, requestUrl: Transport, prompt: string, input: object,
@@ -284,18 +351,8 @@ export async function translateArticlePart(article: ArticleSummary, part: Articl
     'Translate the English paragraphs into Simplified Chinese using the other paragraphs for context. ' +
     'Return a JSON object with a translations array, each item containing the original numeric id and its translation string. ' +
     'Return exactly one full translation per id. Preserve paragraph boundaries, questions, speaker labels and qualifications.',
-    {paragraphs: paragraphs.map(({source}, id) => ({id, text: source}))}, value => {
-      const items = (value as {translations?: unknown[]})?.translations;
-      if (!Array.isArray(items) || items.length !== paragraphs.length) throw new Error('段落译文数量异常。');
-      const ids = new Set<number>();
-      const checked = items.map(item => {
-        const {id, translation} = item as {id: number; translation: string};
-        if (!Number.isInteger(id) || id < 0 || id >= paragraphs.length || ids.has(id)) throw new Error('译文无法对应原文。');
-        ids.add(id);
-        return {id, translation: validateResult({translation}, 'translate').translation};
-      });
-      return {translations: checked.sort((left, right) => left.id - right.id)};
-    }, options);
+    {paragraphs: paragraphs.map(({source}, id) => ({id, text: source}))},
+    value => validateAlignedTranslations(value, paragraphs.length), options);
   return paragraphs.map(({source, start, end}, index) => ({source, start, end, translation: translations.translations[index].translation}));
 }
 
