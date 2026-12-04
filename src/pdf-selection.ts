@@ -129,27 +129,33 @@ export function pdfSelection(range: Range, path: string, version: PdfVersion): P
 /** On the original file version, use a verified offset to distinguish identical occurrences.
  * Older cards and changed files require one unique match for the saved contextual block. */
 export function locatePdfRange(layer: Element, anchor: Anchor, offset: number, sameVersion: boolean): Range | undefined {
+  return pdfRangeLocator(layer)?.(anchor, offset, sameVersion);
+}
+
+export function pdfRangeLocator(layer: Element): ((anchor: Anchor, offset: number, sameVersion: boolean) => Range | undefined) | undefined {
   const raw = pageText(layer);
   if (!raw) return;
   const normalized = normalizePdfText(raw.text);
-  let blockStart = offset - anchor.offset;
-  if (!sameVersion || blockStart < 0 || !normalized.text.startsWith(anchor.block, blockStart)) {
-    blockStart = normalized.text.indexOf(anchor.block);
-    if (blockStart < 0 || normalized.text.indexOf(anchor.block, blockStart + 1) >= 0) return;
-  }
-  const start = blockStart + anchor.offset;
-  const end = start + anchor.text.length;
-  if (normalized.text.slice(start, end) !== anchor.text) return;
-  const rawStart = normalized.project(start, false, true);
-  const rawEnd = normalized.project(end, true, true);
-  if (normalized.project(rawStart, false) !== start || normalized.project(rawEnd, true) !== end) return;
-  const first = raw.parts.find(part => part.start <= rawStart && rawStart < part.end);
-  const last = raw.parts.find(part => part.start < rawEnd && rawEnd <= part.end);
-  if (!first || !last) return;
-  const range = layer.ownerDocument.createRange();
-  range.setStart(first.node, rawStart - first.start);
-  range.setEnd(last.node, rawEnd - last.start);
-  return range.collapsed ? undefined : range;
+  return (anchor, offset, sameVersion) => {
+    let blockStart = offset - anchor.offset;
+    if (!sameVersion || blockStart < 0 || !normalized.text.startsWith(anchor.block, blockStart)) {
+      blockStart = normalized.text.indexOf(anchor.block);
+      if (blockStart < 0 || normalized.text.indexOf(anchor.block, blockStart + 1) >= 0) return;
+    }
+    const start = blockStart + anchor.offset;
+    const end = start + anchor.text.length;
+    if (normalized.text.slice(start, end) !== anchor.text) return;
+    const rawStart = normalized.project(start, false, true);
+    const rawEnd = normalized.project(end, true, true);
+    if (normalized.project(rawStart, false) !== start || normalized.project(rawEnd, true) !== end) return;
+    const first = raw.parts.find(part => part.start <= rawStart && rawStart < part.end);
+    const last = raw.parts.find(part => part.start < rawEnd && rawEnd <= part.end);
+    if (!first || !last) return;
+    const range = layer.ownerDocument.createRange();
+    range.setStart(first.node, rawStart - first.start);
+    range.setEnd(last.node, rawEnd - last.start);
+    return range.collapsed ? undefined : range;
+  };
 }
 
 export function waitForPdfTextLayer(content: HTMLElement, page: number, signal: AbortSignal): Promise<Element | undefined> {
@@ -176,20 +182,4 @@ export function waitForPdfTextLayer(content: HTMLElement, page: number, signal: 
     signal.addEventListener('abort', abort, {once:true});
     observer.observe(content, {childList:true, subtree:true});
   });
-}
-
-export function flashPdfRange(range: Range): () => void {
-  const target = range.startContainer.parentElement;
-  const page = target?.closest<HTMLElement>('.page[data-page-number]');
-  if (!page) return () => {};
-  target?.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
-  const bounds = page.getBoundingClientRect();
-  const overlay = page.createDiv({cls:'note-digest-pdf-flash', attr:{'aria-hidden':'true'}});
-  for (const rect of Array.from(range.getClientRects())) {
-    const mark = overlay.createSpan();
-    Object.assign(mark.style, {left:`${rect.left - bounds.left - page.clientLeft}px`, top:`${rect.top - bounds.top - page.clientTop}px`,
-      width:`${rect.width}px`, height:`${rect.height}px`});
-  }
-  const timeout = window.setTimeout(() => overlay.remove(), 1400);
-  return () => { window.clearTimeout(timeout); overlay.remove(); };
 }

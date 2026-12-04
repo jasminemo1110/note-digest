@@ -760,6 +760,8 @@ export class DigestView extends ItemView {
         } else if (!record.unlocated) {
           const locate=row.createEl('button',{text:'定位原文'});
           locate.onclick=()=>{void this.plugin.revealRecord(path,record.id);};
+        }
+        if (record.pdf || !record.unlocated) {
           const cancel=row.createEl('button',{text:'取消收藏高亮'});
           cancel.disabled=!record.active;
           cancel.onclick=async()=>{
@@ -770,9 +772,8 @@ export class DigestView extends ItemView {
           remove=cancel;
         }
         if (record.pendingUndo) row.createEl('p',{text:'撤销保存尚未完成，可重试。',cls:'note-digest-muted'});
-        else if (!record.active) row.createEl('p',{text:record.deletionPending?'删除尚未完成，可重试':
-          record.pdf ? '已取消收藏，学习笔记保留' : '已取消高亮，学习笔记保留',cls:'note-digest-muted'});
-        const erase=row.createEl('button',{text:record.unlocated ? '删除学习卡片' : '取消高亮并删除笔记'});
+        else if (!record.active) row.createEl('p',{text:record.deletionPending?'删除尚未完成，可重试':'已取消高亮，学习笔记保留',cls:'note-digest-muted'});
+        const erase=row.createEl('button',{text:record.unlocated && !record.pdf ? '删除学习卡片' : '取消高亮并删除笔记'});
         const message=row.createEl('p',{cls:'note-digest-result',attr:{role:'status','aria-live':'polite'}});
         if (record.pendingUndo) {
           const retry=row.createEl('button',{text:'重试撤销保存'});

@@ -19,7 +19,8 @@ import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
-import { flashPdfRange, isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection, waitForPdfTextLayer } from './pdf-selection';
+import { isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection, waitForPdfTextLayer } from './pdf-selection';
+import { flashPdfRange, watchPdfHighlights } from './pdf-highlights';
 
 type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): number}};
 type SelectionAction = {label: string; activate: () => void};
@@ -39,6 +40,7 @@ export default class NoteDigestPlugin extends Plugin {
   private selectionActions?: HTMLElement;
   private pdfJump?: AbortController;
   private clearPdfFlash?: () => void;
+  private pdfHighlights = new Map<FileView, {file: TFile; overlay: ReturnType<typeof watchPdfHighlights>}>();
   private calloutSource?: {view: MarkdownView; file: TFile; position: Promise<ClaudianCalloutPosition | undefined>};
   private calloutBusy = false;
   private calloutTitleRequest?: AbortController;
@@ -80,7 +82,10 @@ export default class NoteDigestPlugin extends Plugin {
       this.watchClaudianPanes();
       this.refreshHighlights();
     });
-    this.registerEvent(this.app.workspace.on('layout-change', () => this.watchClaudianPanes()));
+    this.registerEvent(this.app.workspace.on('layout-change', () => {
+      this.watchClaudianPanes();
+      this.syncPdfHighlights();
+    }));
     this.registerDomEvent(document, 'keyup', event => {
       const extendsSelection = event.shiftKey && /^(Arrow|Home|End|Page)/.test(event.key);
       if (extendsSelection || (event.target instanceof Element && event.target.closest('.cm-content'))) {
@@ -159,6 +164,9 @@ export default class NoteDigestPlugin extends Plugin {
     this.registerEvent(this.app.vault.on('delete', file => {
       void this.collection.rename(file.path, null).then(() => this.refreshHighlights()).catch(() => new Notice('收藏来源状态更新失败。'));
     }));
+    this.registerEvent(this.app.vault.on('modify', file => {
+      if (file instanceof TFile && file.extension.toLowerCase() === 'pdf') this.syncPdfHighlights(source => source === file);
+    }));
     this.registerEvent(this.app.workspace.on('active-leaf-change', leaf => {
       this.removeSelectionActions();
       if (leaf?.view.getViewType() === CLAUDIAN_VIEW) this.recentClaudianLeaf = leaf;
@@ -166,6 +174,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (leaf?.view instanceof MarkdownView && leaf.view !== this.calloutSource?.view) this.calloutSource = undefined;
     }));
     this.registerEvent(this.app.workspace.on('file-open', file => {
+      this.syncPdfHighlights();
       if (file && file.path !== this.summaryJob?.path) this.stopArticleSummary();
       if (file && file !== this.calloutSource?.file) this.calloutSource = undefined;
     }));
@@ -173,6 +182,8 @@ export default class NoteDigestPlugin extends Plugin {
   onunload(): void {
     this.stopped = true; this.generation++; this.removeSelectionActions();
     this.pdfJump?.abort(); this.clearPdfFlash?.();
+    for (const {overlay} of this.pdfHighlights.values()) overlay.dispose();
+    this.pdfHighlights.clear();
     this.calloutTitleRequest?.abort();
     for (const cleanup of this.claudianPanes.values()) cleanup();
     this.claudianPanes.clear();
@@ -180,14 +191,37 @@ export default class NoteDigestPlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) if (leaf.view instanceof MarkdownView) clearHighlights(leaf.view.contentEl);
   }
   refreshHighlights(path?: string): void {
+    this.syncPdfHighlights(file => !path || file.path === path);
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
       // A Markdown view can reuse its existing preview when returning from edit mode.
       if (leaf.view instanceof MarkdownView && (!path || leaf.view.file?.path === path)) leaf.view.previewMode.rerender(true);
     }
   }
+  private syncPdfHighlights(refresh?: (file: TFile) => boolean): void {
+    if (this.stopped) return;
+    const views = new Map<FileView, TFile>();
+    for (const {view} of this.app.workspace.getLeavesOfType('pdf')) {
+      if (view instanceof FileView && view.file?.extension.toLowerCase() === 'pdf') views.set(view, view.file);
+    }
+    for (const [view, {file, overlay}] of this.pdfHighlights) {
+      if (views.get(view) === file) continue;
+      overlay.dispose();
+      this.pdfHighlights.delete(view);
+    }
+    for (const [view, file] of views) {
+      const current = this.pdfHighlights.get(view);
+      if (current && !refresh?.(file)) continue;
+      const cards = this.collection.recordsFor(file.path).flatMap(({anchor, pdf}) => pdf ? [{anchor,pdf}] : []);
+      if (!cards.length) {
+        current?.overlay.dispose();
+        this.pdfHighlights.delete(view);
+      } else if (current) current.overlay.refresh(file.stat, cards);
+      else this.pdfHighlights.set(view, {file, overlay:watchPdfHighlights(view.contentEl, file.stat, cards)});
+    }
+  }
   async collect(selection: SelectionSnapshot | PdfSelection, result: DigestResult, kind: Kind, target: SaveTarget) {
     const report = await this.collection.save(selection, result, kind, target);
-    if ('source' in selection) this.refreshHighlights(selection.path);
+    this.refreshHighlights(selection.path);
     return {...collectionFeedback(report), undo: report.undo};
   }
   async undoCollectionSave(undo: SaveUndo | string): Promise<{text: string; complete: boolean}> {

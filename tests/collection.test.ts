@@ -53,6 +53,12 @@ test('PDF notes record the page per card and never read or write the PDF as Mark
   const restarted = new CollectionStore(loadCollection(f.durable()), f.port, () => 'after-restart');
   assert.equal((await restarted.save(selection, result, 'word', 'note')).record.id, saved.record.id);
   assert.deepEqual(restarted.recordsFor(pdfPath).map(record => record.pdf?.page), [2, 3]);
+  const beforeCancel = f.files.get(note);
+  await restarted.deactivate(saved.record.id);
+  const reloaded = new CollectionStore(loadCollection(f.durable()), f.port);
+  assert.deepEqual(reloaded.recordsFor(pdfPath).map(record => record.pdf?.page), [3]);
+  assert.equal(reloaded.recordsFor(pdfPath,true).find(record => record.id === saved.record.id)?.active,false);
+  assert.equal(f.files.get(note), beforeCancel);
   version = {...version, mtime:101};
   await assert.rejects(() => restarted.save(selection, result, 'word', 'note'), /PDF 已修改/);
   assert.equal(f.files.has(pdfPath), false);

@@ -55,7 +55,7 @@ test('PDF results open in the ordinary learning panel with page-specific indepen
   const labels = [...document.querySelectorAll('button')].map(button => button.textContent);
   assert.deepEqual(labels.slice(0, 2), ['翻译', '语境解释']);
   assert.ok(!labels.includes('Digest 全文'));
-  assert.ok(!labels.includes('取消收藏高亮'));
+  assert.ok(labels.includes('取消收藏高亮'));
   assert.ok(labels.includes('返回 PDF 原文'));
   assert.ok(document.querySelector('[aria-label="返回 PDF 第 4 页的原文"]'));
   assert.match(document.body.textContent!, /Reading\.pdf · 第 4 页/);
@@ -65,6 +65,22 @@ test('PDF results open in the ordinary learning panel with page-specific indepen
   assert.deepEqual(calls[0], ['collect', selection, explained, 'word', 'note']);
   view.render(selection, {translation:'有说服力的'}, '', 'translate');
   assert.ok(![...document.querySelectorAll('button')].some(button => /添加|括号/.test(button.textContent!)));
+});
+test('cancelling a PDF mark is a separate action that retains the saved card', async () => {
+  const {view,document,calls,plugin} = setup();
+  const selection: PdfSelection = {path:'Books/Reading.pdf', pdf:{page:4, offset:10, mtime:10, size:50},
+    text:'compelling', context:'A compelling story.', contextOffset:2};
+  const record = {id:'pdf-card', kind:'word', anchor:{text:'compelling'}, result:explained,
+    pdf:{page:4, offset:10}, unlocated:true, active:true, savedTo:['a.md']};
+  plugin.collection.recordsFor = (() => [record]) as any;
+  (plugin as any).removeHighlight = async (id: string) => { calls.push(['removeHighlight',id]); record.active = false; };
+  view.render(selection, explained, '', 'explain');
+  const cancel = () => [...document.querySelectorAll('button')].find(button => button.textContent === '取消收藏高亮')!;
+  await cancel().onclick!(new (domEvent(document))('click') as any);
+  assert.deepEqual(calls, [['removeHighlight','pdf-card']]);
+  assert.equal(cancel().disabled, true);
+  assert.match(document.querySelector('.note-digest-collection')!.textContent!, /已取消高亮，学习笔记保留/);
+  assert.deepEqual(record.savedTo, ['a.md']);
 });
 test('both lookup modes describe the actual selection adjustment, separately from the explanation headword', () => {
   const {view,document,calls} = setup();
