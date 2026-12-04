@@ -68,36 +68,51 @@ export class ResultCache {
     const key = await digestText(JSON.stringify(identity));
     let pending = this.inFlight.get(key);
     if (!pending && !options.regenerate) {
-      const persistent = this.persistent;
-      let saved = this.memory.get(key);
-      let stored: Map<string, unknown> | undefined;
-      if (saved === undefined && persistent) {
-        try {
-          stored = readEntries(this.storage.load(RESULTS));
-          saved = stored.get(key);
-        }
-        catch { /* The memory cache still works when local storage is unavailable. */ }
-      }
-      if (saved !== undefined) {
-        try {
-          const result = validate(saved);
-          remember(this.memory, key, saved);
-          if (persistent) this.recordAccess(key, stored);
-          return result;
-        } catch { this.memory.delete(key); }
-      }
+      const result = this.readVerified(key, validate);
+      if (result !== undefined) return result;
     }
     options.onRequest?.();
     if (!pending) {
       pending = request().then(value => {
         const result = validate(value);
-        remember(this.memory, key, result);
-        if (this.persistent) this.persist([[key, result]]);
+        this.saveVerified(key, result);
         return result;
       }).finally(() => this.inFlight.delete(key));
       this.inFlight.set(key, pending);
     }
     return validate(await pending);
+  }
+
+  async read<T>(identity: unknown, validate: (value: unknown) => T): Promise<T | undefined> {
+    return this.readVerified(await digestText(JSON.stringify(identity)), validate);
+  }
+
+  async store<T>(identity: unknown, value: unknown, validate: (value: unknown) => T): Promise<void> {
+    this.saveVerified(await digestText(JSON.stringify(identity)), validate(value));
+  }
+
+  private readVerified<T>(key: string, validate: (value: unknown) => T): T | undefined {
+    const persistent = this.persistent;
+    let saved = this.memory.get(key);
+    let stored: Map<string, unknown> | undefined;
+    if (saved === undefined && persistent) {
+      try {
+        stored = readEntries(this.storage.load(RESULTS));
+        saved = stored.get(key);
+      } catch { /* The memory cache still works when local storage is unavailable. */ }
+    }
+    if (saved === undefined) return;
+    try {
+      const result = validate(saved);
+      remember(this.memory, key, saved);
+      if (persistent) this.recordAccess(key, stored);
+      return result;
+    } catch { this.memory.delete(key); }
+  }
+
+  private saveVerified(key: string, value: unknown): void {
+    remember(this.memory, key, value);
+    if (this.persistent) this.persist([[key, value]]);
   }
 
   private recordAccess(key: string, stored?: Map<string, unknown>): void {

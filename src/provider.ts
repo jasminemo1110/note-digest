@@ -1,6 +1,7 @@
 import type { RequestUrlParam, RequestUrlResponse } from 'obsidian';
 import { articleTranslationParagraphs, MAX_SECTIONS, sectionSource, type ArticlePart, type ArticleSummary, type SectionSummary } from './article-summary';
-import type { ResultRequest } from './result-cache';
+import type { ResultCache, ResultRequest } from './result-cache';
+import type { PdfPageSource, PdfPageTranslation } from './pdf-page';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { paragraphRanges } from './anchors';
 import { calloutTitlePrompt, validateGeneratedCalloutTitle, type CalloutTitleInput } from './claudian-title';
@@ -228,6 +229,12 @@ const passagePrompt = 'Translate every numbered English sentence or fragment int
 
 async function translatePassage(selection: ContextSelection, sentences: PassageSentence[], key: string,
   transport: Transport, options?: ResultRequest): Promise<DigestResult> {
+  const paragraphs = await translateSentenceGroups(selection, sentences, key, transport, options);
+  return validateResult({translation:paragraphs.filter(Boolean).join('\n\n')}, 'translate');
+}
+
+async function translateSentenceGroups(selection: ContextSelection, sentences: PassageSentence[], key: string,
+  transport: Transport, options?: ResultRequest): Promise<string[]> {
   if (!sentences.length) throw new Error('没有可翻译的文字。');
   const offset = selection.contextOffset ?? selection.context.indexOf(selection.text);
   const hasContext = offset >= 0 && selection.context.slice(offset, offset + selection.text.length) === selection.text &&
@@ -255,7 +262,7 @@ async function translatePassage(selection: ContextSelection, sentences: PassageS
     }
     first = next;
   }
-  return validateResult({translation:paragraphs.filter(Boolean).join('\n\n')}, 'translate');
+  return paragraphs;
 }
 
 function validateAlignedTranslations(value: unknown, count: number) {
@@ -269,6 +276,68 @@ function validateAlignedTranslations(value: unknown, count: number) {
     return {id, translation: validateResult({translation}, 'translate').translation};
   });
   return {translations: checked.sort((left, right) => left.id - right.id)};
+}
+
+interface PdfPageRequest {
+  cache: ResultCache;
+  checkCurrent: () => void;
+  onProgress: (state: PdfPageTranslation) => void;
+  retry?: {state: PdfPageTranslation; index?: number};
+}
+
+export async function translatePdfPage(source: PdfPageSource, key: string, transport: Transport, request: PdfPageRequest): Promise<void> {
+  const {paragraphs} = source;
+  const {checkCurrent, onProgress, cache, retry} = request;
+  // File identity belongs in the local cache key, not in the model request.
+  const identity = ['pdf-page-translation-v1', MODEL, passagePrompt, source.path, source.page, source.version.mtime, source.version.size, paragraphs];
+  const validate = (value: unknown): (string | null)[] => {
+    if (!Array.isArray(value) || value.length !== paragraphs.length) throw new Error('PDF 译文无法对应原文。');
+    return value.map(translation => translation === null ? null : validateResult({translation}, 'translate').translation);
+  };
+  checkCurrent();
+  const cached = await cache.read(identity, validate);
+  const translations = paragraphs.map((_, index) => cached?.[index] ?? retry?.state.translations[index] ?? null);
+  const failures = {...retry?.state.failures};
+  translations.forEach((translation, index) => { if (translation !== null) delete failures[index]; });
+  const publish = () => {
+    checkCurrent();
+    onProgress({source, translations:[...translations], failures:{...failures}});
+  };
+  publish();
+
+  const text = paragraphs.join('\n\n');
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const paragraph of paragraphs) { offsets.push(offset); offset += paragraph.length + 2; }
+  for (let first = 0; first < paragraphs.length;) {
+    if (translations[first] !== null || (retry?.index !== undefined && retry.index !== first)) { first++; continue; }
+    let next = first + 1;
+    if (retry?.index === undefined) {
+      while (next < paragraphs.length && next - first < 5 && translations[next] === null &&
+          offsets[next] + paragraphs[next].length - offsets[first] <= 2400) next++;
+    }
+    const batch = paragraphs.slice(first, next).join('\n\n');
+    checkCurrent();
+    try {
+      const translated = await translateSentenceGroups({text:batch, context:text, contextOffset:offsets[first]},
+        passageSentences(batch), key, transport, {onRequest:checkCurrent});
+      checkCurrent();
+      if (translated.length !== next - first || paragraphs.slice(first, next).some((_, i) => !translated[i]?.trim())) {
+        throw new Error('PDF 译文无法对应原文。');
+      }
+      for (let i = first; i < next; i++) {
+        translations[i] = translated[i - first];
+        delete failures[i];
+      }
+      await cache.store(identity, translations, validate);
+    } catch (error) {
+      checkCurrent();
+      const message = error instanceof Error ? error.message : '翻译失败，请重试。';
+      for (let i = first; i < next; i++) if (translations[i] === null) failures[i] = message;
+    }
+    publish();
+    first = next;
+  }
 }
 
 async function fetchJson(key: string, requestUrl: Transport, prompt: string, input: object,

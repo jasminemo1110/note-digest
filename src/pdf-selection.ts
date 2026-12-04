@@ -103,6 +103,10 @@ function normalizePdfText(raw: string) {
   return {text:text + raw.slice(cursor), project};
 }
 
+export function normalizePdfParagraph(lines: readonly string[]): string {
+  return normalizePdfText(lines.join('\n')).text.trim();
+}
+
 export function pdfSelection(range: Range, path: string, version: PdfVersion): PdfSelection {
   const layer = textLayer(range.startContainer);
   const page = Number(layer?.closest('.page[data-page-number]')?.getAttribute('data-page-number'));

@@ -1,10 +1,49 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { digest, languageInstruction, requestDeepSeekCalloutTitle, type Transport } from '../src/provider';
+import { digest, languageInstruction, requestDeepSeekCalloutTitle, translatePdfPage, type Transport } from '../src/provider';
+import type { PdfPageSource, PdfPageTranslation } from '../src/pdf-page';
 import { snapshot } from '../src/core';
 import { ResultCache } from '../src/result-cache';
 const selected = snapshot('a.md', 'A compelling argument.', 'compelling');
 const credential = 'synthetic-test-value';
+
+test('PDF page translation checkpoints successful paragraphs, retries an individual failure, and reuses the local page result', async () => {
+  const source: PdfPageSource = {path:'Private book.pdf', page:7, version:{mtime:11,size:900}, paragraphs:[
+    'A learner asks a question.', 'The teacher offers a prompt.', 'The learner tries a new approach.',
+    'The teacher listens carefully.', 'The class pauses.', 'The conversation continues.',
+  ]};
+  const storage = new Map<string, unknown>();
+  const newCache = () => new ResultCache({load:key => storage.get(key), save:(key,value) => { storage.set(key,value); }});
+  const states: PdfPageTranslation[] = [];
+  const requests: string[][] = [];
+  let refuseLast = true;
+  const transport: Transport = async ({body}) => {
+    const user = JSON.parse(JSON.parse(body as string).messages[1].content);
+    assert.ok(!JSON.stringify(user).includes(source.path));
+    const texts: string[] = user.sentences.map(({text}: {text: string}) => text);
+    requests.push(texts);
+    if (refuseLast && texts.includes(source.paragraphs[5])) return {status:503,json:{}};
+    const translations = texts.map((text, id) => ({id, translation:`段落${source.paragraphs.indexOf(text) + 1}的译文。`})).reverse();
+    return {status:200, json:{choices:[{finish_reason:'stop', message:{content:JSON.stringify({translations})}}]}};
+  };
+  const run = (cache: ResultCache, version = source.version, retry?: {state: PdfPageTranslation; index: number}) =>
+    translatePdfPage({...source,version}, credential, transport, {cache,retry,checkCurrent:() => {},onProgress:state => states.push(state)});
+  await run(newCache());
+  const partial = states.at(-1)!;
+  assert.deepEqual(requests.map(batch => batch.length), [5,1]);
+  assert.equal(partial.source.page, 7);
+  assert.equal(partial.translations[4], '段落5的译文。');
+  assert.equal(partial.translations[5], null);
+  assert.ok(partial.failures[5]);
+  refuseLast = false;
+  await run(newCache(),source.version,{state:partial,index:5});
+  assert.deepEqual(requests.at(-1), [source.paragraphs[5]]);
+  assert.deepEqual(states.at(-1)?.translations, source.paragraphs.map((_,index) => `段落${index + 1}的译文。`));
+  await run(newCache());
+  assert.equal(requests.length, 3);
+  await run(newCache(),{...source.version,mtime:12});
+  assert.equal(requests.length, 5);
+});
 
 test('the DeepSeek title request uses only the exchange and the configured key', async () => {
   const input = {question: '「pros and cons」和「cost-benefit analysis」有什么区别？', answer: '前者列出优缺点，后者分析成本和收益。'};

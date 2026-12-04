@@ -1,6 +1,6 @@
 import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
-import { digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs } from './provider';
+import { digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs, translatePdfPage } from './provider';
 import { articleFileSource, articleFinished, overviewInsertion, planArticleSummary, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
@@ -21,6 +21,7 @@ import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
 import { isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection, waitForPdfTextLayer } from './pdf-selection';
 import { flashPdfRange, watchPdfHighlights } from './pdf-highlights';
+import { currentPdfPage, pdfPageParagraphs, type PdfPageSource, type PdfPageTranslation } from './pdf-page';
 
 type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): number}};
 type SelectionAction = {label: string; activate: () => void};
@@ -39,6 +40,7 @@ export default class NoteDigestPlugin extends Plugin {
   private renderedSections = new WeakMap<HTMLElement, RenderedSection & {path: string}>();
   private selectionActions?: HTMLElement;
   private pdfJump?: AbortController;
+  private pdfPageJob?: {target: Pick<PdfPageSource,'path'|'page'>; controller: AbortController; generation: number};
   private clearPdfFlash?: () => void;
   private pdfHighlights = new Map<FileView, {file: TFile; overlay: ReturnType<typeof watchPdfHighlights>}>();
   private calloutSource?: {view: MarkdownView; file: TFile; position: Promise<ClaudianCalloutPosition | undefined>};
@@ -61,6 +63,11 @@ export default class NoteDigestPlugin extends Plugin {
     this.addCommand({ id: 'open-learning-panel', name: '打开学习侧栏', callback: () => { void this.openPanel(); } });
     this.addCommand({ id: 'digest-selection', name: 'Digest 选中内容', callback: () => { void this.capture(); } });
     this.addCommand({ id: 'summarize-article', name: 'Digest 全文', callback: () => { void this.summarizeCurrentArticle(); } });
+    this.addCommand({ id:'translate-pdf-page', name:'翻译 PDF 本页', checkCallback:checking => {
+      if (!this.activePdfView()) return false;
+      if (!checking) void this.translateCurrentPdfPage();
+      return true;
+    }});
     this.addCommand({ id: 'save-quote-selection', name: '收藏选中金句到末尾及独立笔记', callback: () => { void this.capture('quote'); } });
     this.addCommand({ id: 'index-word-families', name: '更新旧单词笔记的同族词列', callback: () => {
       const paths = this.app.vault.getMarkdownFiles().filter(file => file.path.startsWith(WORD_NOTE_FOLDER)).map(file => file.path);
@@ -175,6 +182,8 @@ export default class NoteDigestPlugin extends Plugin {
     }));
     this.registerEvent(this.app.workspace.on('file-open', file => {
       this.syncPdfHighlights();
+      const pdf = (file ?? this.app.workspace.getActiveFile())?.extension.toLowerCase() === 'pdf';
+      for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (view instanceof DigestView) view.updatePdfPageAction(pdf);
       if (file && file.path !== this.summaryJob?.path) this.stopArticleSummary();
       if (file && file !== this.calloutSource?.file) this.calloutSource = undefined;
     }));
@@ -182,6 +191,7 @@ export default class NoteDigestPlugin extends Plugin {
   onunload(): void {
     this.stopped = true; this.generation++; this.removeSelectionActions();
     this.pdfJump?.abort(); this.clearPdfFlash?.();
+    this.stopPdfPageTranslation();
     for (const {overlay} of this.pdfHighlights.values()) overlay.dispose();
     this.pdfHighlights.clear();
     this.calloutTitleRequest?.abort();
@@ -514,6 +524,73 @@ export default class NoteDigestPlugin extends Plugin {
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', {active: false});
     if (!(leaf?.view instanceof DigestView)) throw new Error('无法打开右侧栏。');
     return leaf.view;
+  }
+  private activePdfView(): FileView | undefined {
+    const view = this.app.workspace.getMostRecentLeaf()?.view;
+    if (view instanceof FileView && view.getViewType() === 'pdf' && view.file?.extension.toLowerCase() === 'pdf') return view;
+  }
+  async translateCurrentPdfPage(): Promise<void> {
+    const view = this.activePdfView();
+    const file = view?.file;
+    const page = view && currentPdfPage(view.contentEl);
+    if (!file || !view || page === undefined) { new Notice('请先打开要翻译的 PDF 页面。'); return; }
+    const path = file.path;
+    const version = {mtime:file.stat.mtime, size:file.stat.size};
+    await this.showPdfPage({path,page}, async signal => {
+      const layer = await waitForPdfTextLayer(view.contentEl, page, signal);
+      if (view.file !== file || file.path !== path || !samePdfVersion(version, file.stat)) {
+        throw new Error('PDF 已修改或移动，请重新打开要翻译的页面。');
+      }
+      if (!layer) throw new Error('原页文字尚未加载，请回到该页后重试。');
+      return {path,page,version,paragraphs:pdfPageParagraphs(layer)};
+    });
+  }
+  async retryPdfPage(state: PdfPageTranslation, index?: number): Promise<void> {
+    if (index !== undefined && !state.failures[index]) return;
+    await this.showPdfPage(state.source, () => state.source, {state,index});
+  }
+  stopPdfPageTranslation(): void { this.pdfPageJob?.controller.abort(); }
+
+  private async showPdfPage(target: Pick<PdfPageSource,'path'|'page'>,
+    read: (signal: AbortSignal) => PdfPageSource | Promise<PdfPageSource>, retry?: {state: PdfPageTranslation; index?: number}): Promise<void> {
+    const pending = this.pdfPageJob;
+    if (pending?.generation === this.generation && !pending.controller.signal.aborted &&
+        pending.target.path === target.path && pending.target.page === target.page) return;
+    this.stopPdfPageTranslation();
+    const job = {target, controller:new AbortController(), generation:++this.generation};
+    this.pdfPageJob = job;
+    const {signal} = job.controller;
+    const current = () => job.generation === this.generation && !this.stopped && !signal.aborted;
+    let panel: DigestView | undefined;
+    let state = retry?.state;
+    try {
+      panel = await this.openPanel();
+      if (!current()) return;
+      panel.clearResultHistory();
+      panel.renderPdfPage(target, state, state ? '' : '正在读取本页…', true);
+      const source = await read(signal);
+      if (!current()) return;
+      const checkCurrent = () => {
+        if (!current()) throw new Error('操作已取消。');
+        if (!samePdfVersion(source.version, this.storage.pdfVersion?.(source.path))) {
+          throw new Error('PDF 已修改或移动，请重新打开要翻译的页面。');
+        }
+      };
+      const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
+      await translatePdfPage(source, key ?? '', requestUrl, {cache:this.resultCache, checkCurrent, retry, onProgress: next => {
+        state = next;
+        panel!.renderPdfPage(target, next, '', true);
+      }});
+      if (current()) panel.renderPdfPage(target, state);
+    } catch (error) {
+      if (current()) {
+        const message = error instanceof Error ? error.message : '本页翻译失败，请重试。';
+        if (panel) panel.renderPdfPage(target, state, message);
+        else new Notice(message);
+      }
+    } finally {
+      if (this.pdfPageJob === job) this.pdfPageJob = undefined;
+    }
   }
   private resultPanel(navigation?: ResultNavigation): Promise<DigestView> {
     return navigation && navigation !== 'new' ? Promise.resolve(navigation.view) : this.openPanel();

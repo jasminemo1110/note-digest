@@ -7,6 +7,7 @@ import type { ClaudianExcerpt } from './claudian-draft';
 import { makeAnchor } from './anchors';
 import { isLongSelection, resultMode, showAssessment, type ParagraphTranslation } from './reading-layout';
 import { savedSectionTranslation } from './section-translation';
+import type { PdfPageSource, PdfPageTranslation } from './pdf-page';
 import { explanationHeadword, canCollectSelection, contextExpressionSelection, isEnglishWord, translationInsertion, ASSESSMENT_LABELS, rebaseSelectionAfterInsertion, type InsertionReceipt, type Action, type ContextExpression, type DigestResult, type DigestSelection, type PdfSelection, type SelectionSnapshot, type SidebarSelection } from './core';
 export const VIEW_TYPE = 'note-digest-learning';
 interface WordAnnotation {
@@ -25,6 +26,7 @@ type ResultPage = {
 type ResultHistoryEntry = {page: ResultPage; scroll: number};
 export class DigestView extends ItemView {
   private renderRevision = 0;
+  private pdfPageDisplay?: string;
   private selectionView?: DigestSelection;
   private currentResult?: ResultPage;
   private pendingParent?: ResultHistoryEntry;
@@ -40,6 +42,7 @@ export class DigestView extends ItemView {
     this.clearResultHistory();
     this.currentResult = undefined;
     this.plugin.stopArticleSummary();
+    this.plugin.stopPdfPageTranslation();
   }
   rememberResult(region: HTMLElement): boolean {
     const page = this.currentResult;
@@ -55,6 +58,7 @@ export class DigestView extends ItemView {
   }
   private startRender(): HTMLElement {
     this.renderRevision++;
+    this.pdfPageDisplay = undefined;
     const el = this.contentEl;
     this.currentResult = undefined;
     el.empty(); el.addClass('note-digest-panel');
@@ -97,7 +101,7 @@ export class DigestView extends ItemView {
     }
     return selection.text;
   }
-  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full', pdf = false): void {
+  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'pdf-page', pdf = false): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
     this.renderResultNavigation(actions);
     const choices = [
@@ -109,10 +113,19 @@ export class DigestView extends ItemView {
     for (const [label, action, run] of choices) {
       if (pdf && (action === 'full' || action === 'summarize')) continue;
       const button = actions.createEl('button', {text:label, attr:{'aria-pressed':String(action === mode)}});
+      if (action === 'full' || action === 'summarize') button.dataset.noteDigestMarkdownAction = 'true';
       // Keep the text selection alive until the handler captures its current range.
       button.onmousedown = event => event.preventDefault();
       button.onclick = () => { void run(); };
     }
+    const page = actions.createEl('button', {text:'翻译本页', cls:'note-digest-translate-pdf-page', attr:{'aria-pressed':String(mode === 'pdf-page')}});
+    page.onclick = () => { void this.plugin.translateCurrentPdfPage(); };
+    this.updatePdfPageAction(this.app.workspace.getActiveFile()?.extension?.toLowerCase() === 'pdf');
+  }
+  updatePdfPageAction(active: boolean): void {
+    const button = this.contentEl.querySelector<HTMLButtonElement>('.note-digest-translate-pdf-page');
+    if (button) button.hidden = !active;
+    for (const action of this.contentEl.querySelectorAll<HTMLButtonElement>('[data-note-digest-markdown-action]')) action.hidden = active;
   }
   private renderResultNavigation(actions: HTMLElement): void {
     if (!this.previousResults.length && !this.nextResults.length) return;
@@ -476,6 +489,42 @@ export class DigestView extends ItemView {
       locate.onclick = () => { void this.plugin.revealArticlePart(article, sectionAt(article, index)); };
     }
   }
+  renderPdfPage(target: Pick<PdfPageSource,'path'|'page'>, state?: PdfPageTranslation, status = '', busy = false): void {
+    const identity = `${target.path}#${target.page}`;
+    const scroll = this.pdfPageDisplay === identity ? this.contentEl.scrollTop : 0;
+    this.selectionView = undefined;
+    const el = this.startRender();
+    this.pdfPageDisplay = identity;
+    this.renderToolbar(el, 'pdf-page', true);
+    el.createEl('h3', {text:`${target.path.split('/').at(-1)} · 第 ${target.page} 页`});
+    const done = state?.translations.filter(text => text !== null).length ?? 0;
+    const total = state?.source.paragraphs.length ?? 0;
+    const failed = state ? Object.keys(state.failures).length : 0;
+    const progress = total ? `${busy ? '正在翻译 · ' : ''}已翻译 ${done}/${total} 段${failed ? ` · ${failed} 段失败` : ''}` : '';
+    if (status || progress) el.createEl('p', {text:status || progress, cls:'note-digest-muted', attr:{role:'status','aria-live':'polite'}});
+    if (state) {
+      if (failed && !busy) {
+        const retry = el.createEl('button', {text:'重试失败段落'});
+        retry.onclick = () => { void this.plugin.retryPdfPage(state); };
+      }
+      for (const [index, source] of state.source.paragraphs.entries()) {
+        const pair = el.createDiv({cls:'note-digest-paragraph'});
+        pair.createEl('p', {text:source, cls:'note-digest-original'});
+        const translation = state.translations[index];
+        if (translation) pair.createEl('p', {text:translation, cls:'note-digest-result'});
+        else if (state.failures[index]) {
+          pair.createEl('p', {text:state.failures[index], cls:'note-digest-muted'});
+          if (!busy) {
+            const retry = pair.createEl('button', {text:'重试本段'});
+            retry.onclick = () => { void this.plugin.retryPdfPage(state, index); };
+          }
+        }
+      }
+      if (!busy) this.renderCollection(target.path);
+    }
+    el.scrollTop = scroll;
+  }
+
   renderSectionTranslation(article: ArticleSummary, index: number, scroll: number, paragraphs: ParagraphTranslation[],
     status = '', running = false): void {
     const el = this.startRender();

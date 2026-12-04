@@ -6,6 +6,7 @@ import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAn
 import {proseText} from '../src/markdown-source';
 import {planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
 import {changeSectionTranslation} from '../src/section-translation';
+import type {PdfPageSource, PdfPageTranslation} from '../src/pdf-page';
 const bundled=await build({entryPoints:['src/view.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
 function setup() {
   const dom=new JSDOM('<body></body>');const document=dom.window.document;
@@ -45,6 +46,24 @@ function setup() {
 }
 const selected=snapshot('a.md','A compelling argument.','compelling');
 const explained:DigestResult={translation:'有说服力的',pronunciation:'/kəmˈpelɪŋ/',meaning:'含义',usage:'用法',example:'例句',assessment:{status:'natural',explanation:'不应显示这句话',correction:null}};
+test('PDF page results keep their original page label and offer single paragraph retry', async () => {
+  const {view,document,calls,plugin}=setup();
+  const source: PdfPageSource = {path:'Books/Reading.pdf', page:2, version:{mtime:1, size:4},
+    paragraphs:['Start here.', 'Continue here.']};
+  const state: PdfPageTranslation = {source, translations:['从这里开始。',null], failures:{1:'请求超时，请重试。'}};
+  (plugin as any).retryPdfPage = async (...args:unknown[]) => calls.push(['retryPdfPage',...args]);
+  (view.app.workspace as any).getActiveFile = () => ({path:'Books/Different.pdf', extension:'pdf'});
+  view.renderPdfPage(source,state);
+  assert.match(document.body.textContent!, /Reading\.pdf · 第 2 页/);
+  assert.match(document.body.textContent!, /已翻译 1\/2 段 · 1 段失败/);
+  const rows = [...document.querySelectorAll('.note-digest-paragraph')];
+  assert.match(rows[0].textContent!, /Start here\.从这里开始。/);
+  assert.match(rows[1].textContent!, /Continue here\.请求超时/);
+  assert.equal((document.querySelector('.note-digest-translate-pdf-page') as HTMLButtonElement).hidden,false);
+  const button = [...document.querySelectorAll('button')].find(button => button.textContent === '重试本段')!;
+  await button.onclick!(new (domEvent(document))('click') as any);
+  assert.deepEqual(calls.at(-1), ['retryPdfPage',state,1]);
+});
 test('PDF results open in the ordinary learning panel with page-specific independent collection', async () => {
   const {view,document,calls,plugin} = setup();
   const selection: PdfSelection = {path:'Books/Reading.pdf', pdf:{page:4, offset:10, mtime:10, size:50},
@@ -511,7 +530,7 @@ test('full summary is reachable without selecting text and partial results offer
 
 test('short actions come first in both selection and Digest views and use the remembered selection as fallback', () => {
   const {view, document, calls} = setup();
-  const toolbarButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.note-digest-toolbar button'));
+  const toolbarButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.note-digest-toolbar button:not([hidden])'));
   const order = ['翻译', '语境解释', 'Digest 全文', 'Digest 选中段落'];
   view.render(selected, explained);
   assert.deepEqual(toolbarButtons().map(button => button.textContent), order);

@@ -21,6 +21,7 @@
 - src/anchors.ts：排除生成学习区与段落锚点。
 - src/markdown-source.ts：Markdown 结构、阅读选区映射和插入位置。
 - src/pdf-selection.ts：从 Obsidian PDF 查看器读取同页选区，保留页码与规范化文字偏移。
+- src/pdf-page.ts：识别查看器的当前页，并按同页文字的排列复原段落。
 - src/pdf-highlights.ts：按已渲染的 PDF 文字层恢复收藏高亮，并显示短暂的跳转提示。
 - src/article-summary.ts：全文摘要的本地分节与原文偏移。
 - src/section-translation.ts：构建分节译文写入和撤销，核对生成区块、原文和 Markdown 结构。
