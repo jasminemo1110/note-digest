@@ -755,7 +755,7 @@ export class DigestView extends ItemView {
         }
         let remove: HTMLButtonElement | undefined;
         if (record.pdf) {
-          const locate=row.createEl('button',{text:`返回 PDF 第 ${record.pdf.page} 页`});
+          const locate=row.createEl('button',{text:'返回 PDF 原文', attr:{'aria-label':`返回 PDF 第 ${record.pdf.page} 页的原文`}});
           locate.onclick=()=>{void this.plugin.revealRecord(path,record.id);};
         } else if (!record.unlocated) {
           const locate=row.createEl('button',{text:'定位原文'});

@@ -56,7 +56,8 @@ test('PDF results open in the ordinary learning panel with page-specific indepen
   assert.deepEqual(labels.slice(0, 2), ['翻译', '语境解释']);
   assert.ok(!labels.includes('Digest 全文'));
   assert.ok(!labels.includes('取消收藏高亮'));
-  assert.ok(labels.includes('返回 PDF 第 4 页'));
+  assert.ok(labels.includes('返回 PDF 原文'));
+  assert.ok(document.querySelector('[aria-label="返回 PDF 第 4 页的原文"]'));
   assert.match(document.body.textContent!, /Reading\.pdf · 第 4 页/);
   assert.equal(document.querySelector('[aria-label="收藏保存位置"]'), null);
   const save = document.querySelector('.note-digest-save .mod-cta') as HTMLButtonElement;

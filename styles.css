@@ -5,6 +5,8 @@
 .note-digest-result, .note-digest-panel blockquote { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .note-digest-selection { position: fixed; z-index: 1000; display: flex; gap: 4px; }
 .note-digest-selection button { box-shadow: var(--shadow-s); }
+.note-digest-pdf-flash { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.note-digest-pdf-flash > span { position: absolute; background: var(--text-highlight-bg); border-radius: 2px; }
 .note-digest-highlight { color: inherit; background: var(--text-highlight-bg); border-radius: 2px; }
 .note-digest-highlight[data-kind="word"] { border-bottom: 2px solid var(--interactive-accent); }
 .note-digest-saved-row { padding: 8px 0; border-bottom: 1px solid var(--background-modifier-border); }

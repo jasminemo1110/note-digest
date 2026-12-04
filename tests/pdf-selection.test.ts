@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {contextExpressionSelection, normalizeWordLookup} from '../src/core';
-import {isPdfTextRange, pdfSelection} from '../src/pdf-selection';
+import {isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection} from '../src/pdf-selection';
 
 const version = {mtime:1000, size:4000};
 const path = 'Books/A book.pdf';
@@ -31,6 +31,32 @@ test('a wrapped PDF selection is readable and the selected occurrence remains al
   assert.equal(corrected.text, 'systems');
   assert.equal(corrected.pdf.offset, 9);
   assert.equal(corrected.originalSelection?.text, 'syste');
+
+  const layer = node('#a').parentElement!.closest('.textLayer')!;
+  const relocated = locatePdfRange(layer, {block:selection.context, offset:9, text:'systems'}, 9, true);
+  assert.equal(relocated?.startOffset, 9);
+  assert.equal(relocated?.endOffset, 4);
+  assert.equal(relocated?.toString(), 'sys‑tems');
+});
+
+test('PDF jump distinguishes identical contexts on the original version and otherwise requires a unique match', () => {
+  const {document, node} = setup('<span id="a">We learn. </span><span id="b">We learn. </span><span id="c">Others learn quickly.</span>');
+  const layer = document.querySelector('.textLayer')!;
+  const identical = {block:'We learn.', offset:3, text:'learn'};
+  const jump = locatePdfRange(layer, identical, 'We learn. We '.length, true);
+  assert.equal(jump?.startContainer, node('#b'));
+  assert.equal(jump?.toString(), 'learn');
+  assert.equal(locatePdfRange(layer, identical, 'We learn. We '.length, false), undefined);
+  const unique = {block:'Others learn quickly.', offset:7, text:'learn'};
+  assert.equal(locatePdfRange(layer, unique, 0, false)?.startContainer, node('#c'));
+  assert.equal(locatePdfRange(layer, {...unique, block:'Others learn slowly.'}, 0, false), undefined);
+});
+
+test('PDF source links carry a safe card identifier and retain the original page as a fallback', () => {
+  assert.deepEqual(parsePdfSourceLink('/Books/A%20book.pdf#page=2&note-digest=id-7'), {path,page:2,id:'id-7'});
+  assert.deepEqual(parsePdfSourceLink('/Books/A%20book.pdf#page=2'), {path,page:2,id:undefined});
+  assert.equal(parsePdfSourceLink('a.md#page=2&note-digest=id-7'), undefined);
+  assert.equal(parsePdfSourceLink('a.pdf#page=9007199254740992'), undefined);
 });
 
 test('page offsets distinguish repeated words and a column boundary stops context', () => {

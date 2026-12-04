@@ -14,6 +14,7 @@ export interface SidebarSelection {
 }
 export interface PdfVersion { mtime: number; size: number }
 export interface PdfPosition { page: number; offset: number }
+export interface PdfRecordPosition extends PdfPosition { version?: PdfVersion }
 export interface PdfSelection {
   path: string; pdf: PdfPosition & PdfVersion;
   text: string; context: string; contextOffset: number;

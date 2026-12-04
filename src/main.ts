@@ -5,7 +5,7 @@ import { articleFileSource, articleFinished, overviewInsertion, planArticleSumma
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
 import { DigestView, VIEW_TYPE } from './view';
-import { collectionFeedback, CollectionStore, loadCollection, type Kind, type SaveTarget, type SaveUndo, type StoragePort } from './collection';
+import { collectionFeedback, CollectionStore, loadCollection, type Kind, type LearningRecord, type SaveTarget, type SaveUndo, type StoragePort } from './collection';
 import { vaultStorage } from './vault-storage';
 import { applyHighlights, clearHighlights, highlightRanges, tableHighlightRanges } from './highlights';
 import { articleBody, locateAnchor, SECTION_TRANSLATION_CALLOUT, SUMMARY_CALLOUT } from './anchors';
@@ -19,7 +19,7 @@ import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
-import { isPdfTextRange, pdfSelection } from './pdf-selection';
+import { flashPdfRange, isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection, waitForPdfTextLayer } from './pdf-selection';
 
 type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): number}};
 type SelectionAction = {label: string; activate: () => void};
@@ -37,6 +37,8 @@ export default class NoteDigestPlugin extends Plugin {
   private summaryJob?: { generation: number; path: string; selection?: DigestSelection; batchIndex?: number; cancelled: boolean };
   private renderedSections = new WeakMap<HTMLElement, RenderedSection & {path: string}>();
   private selectionActions?: HTMLElement;
+  private pdfJump?: AbortController;
+  private clearPdfFlash?: () => void;
   private calloutSource?: {view: MarkdownView; file: TFile; position: Promise<ClaudianCalloutPosition | undefined>};
   private calloutBusy = false;
   private calloutTitleRequest?: AbortController;
@@ -120,7 +122,14 @@ export default class NoteDigestPlugin extends Plugin {
       if (this.selectionActions?.classList.contains('note-digest-pdf-selection') && event.target instanceof Element &&
           event.target.closest('.workspace-leaf-content[data-type="pdf"]')) this.removeSelectionActions();
     }, {capture:true, passive:true});
+    this.registerDomEvent(document, 'click', event => this.openPdfSourceLink(event), true);
     this.registerMarkdownPostProcessor(async (element, context) => {
+      if (this.collection.isLearningNote(context.sourcePath)) {
+        for (const link of element.querySelectorAll<HTMLAnchorElement>('a.internal-link')) {
+          const href = link.getAttribute('data-href') ?? link.getAttribute('href') ?? '';
+          if (parsePdfSourceLink(href, true)) link.dataset.noteDigestPdfSource = context.sourcePath;
+        }
+      }
       const section = context.getSectionInfo(element);
       if (section) this.renderedSections.set(element, {path: context.sourcePath, lineStart: section.lineStart, lineEnd: section.lineEnd, text: section.text});
       const records = this.collection.recordsFor(context.sourcePath);
@@ -163,6 +172,7 @@ export default class NoteDigestPlugin extends Plugin {
   }
   onunload(): void {
     this.stopped = true; this.generation++; this.removeSelectionActions();
+    this.pdfJump?.abort(); this.clearPdfFlash?.();
     this.calloutTitleRequest?.abort();
     for (const cleanup of this.claudianPanes.values()) cleanup();
     this.claudianPanes.clear();
@@ -203,7 +213,7 @@ export default class NoteDigestPlugin extends Plugin {
     const record = this.collection.recordsFor(path,true).find(record => record.id === id);
     const file = this.app.vault.getAbstractFileByPath(path);
     if (record?.pdf && file instanceof TFile) {
-      await this.app.workspace.openLinkText(`${path}#page=${record.pdf.page}`, '', false);
+      await this.revealPdfRecord(file, record);
       return;
     }
     if (!record || record.unlocated || !(file instanceof TFile)) { new Notice('原文位置不可用。'); return; }
@@ -220,6 +230,66 @@ export default class NoteDigestPlugin extends Plugin {
       const to = view.editor.offsetToPos(offset + record.anchor.text.length);
       view.editor.setSelection(from, to);
       view.editor.scrollIntoView({from, to}, true);
+    }
+  }
+  private openPdfSourceLink(event: MouseEvent): void {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.shiftKey || !(event.target instanceof Element)) return;
+    const link = this.pdfSourceLinkAt(event.target);
+    if (!link) return;
+    const {source, notePath, label} = link;
+    if (!source.id && label !== `返回 PDF 第 ${source.page} 页`) return;
+    const record = this.collection.pdfRecordForLink(notePath, source.path, source.page, source.id);
+    const file = record && this.app.vault.getFileByPath(source.path);
+    if (!file || !record) return;
+    event.preventDefault(); event.stopPropagation();
+    void this.revealPdfRecord(file, record, event.metaKey || event.ctrlKey);
+  }
+  private pdfSourceLinkAt(target: Element) {
+    const rendered = target.closest<HTMLAnchorElement>('a[data-note-digest-pdf-source]');
+    if (rendered) {
+      const source = parsePdfSourceLink(rendered.getAttribute('data-href') ?? rendered.getAttribute('href') ?? '', true);
+      const notePath = rendered.dataset.noteDigestPdfSource;
+      if (source && notePath) return {source, notePath, label:rendered.textContent?.trim()};
+      return;
+    }
+    const editorLink = target.closest('.cm-link .cm-underline');
+    if (!editorLink) return;
+    const view = this.articleViewContaining(editorLink);
+    if (!view?.file || view.getMode() !== 'source' || !this.collection.isLearningNote(view.file.path)) return;
+    const editor = view.editor as CodeMirrorEditor;
+    try {
+      const offset = editor.cm?.posAtDOM(editorLink);
+      if (offset === undefined) return;
+      const line = editor.getLine(editor.offsetToPos(offset).line);
+      const match = /^\[(返回 PDF [^\]]+)\]\((\/[^)]+)\)$/.exec(line.trim());
+      if (!match) return;
+      const source = parsePdfSourceLink(match[2]);
+      if (source) return {source, notePath:view.file.path, label:match[1]};
+    } catch { /* Let Obsidian handle links outside a generated source line. */ }
+  }
+  private async revealPdfRecord(file: TFile, record: LearningRecord, newTab = false): Promise<void> {
+    const position = record.pdf;
+    if (!position) return;
+    this.pdfJump?.abort(); this.clearPdfFlash?.();
+    const job = new AbortController();
+    this.pdfJump = job;
+    const version = {...file.stat};
+    const {workspace} = this.app;
+    const leaf = workspace.getLeaf(newTab ? 'tab' : false);
+    try {
+      await leaf.openFile(file, {active:true, eState:{subpath:`#page=${position.page}`}});
+      const view = leaf.view;
+      if (job.signal.aborted || !(view instanceof FileView) || view.file !== file || view.getViewType() !== 'pdf') return;
+      const layer = await waitForPdfTextLayer(view.contentEl, position.page, job.signal);
+      if (job.signal.aborted || leaf.view !== view || view.file !== file || workspace.getMostRecentLeaf() !== leaf) return;
+      const range = layer && samePdfVersion(version, file.stat) ? locatePdfRange(layer, record.anchor, position.offset,
+        !!position.version && samePdfVersion(position.version, version)) : undefined;
+      if (range) this.clearPdfFlash = flashPdfRange(range);
+      else new Notice('已打开来源页。原词或原句的位置无法确认，收藏仍保留。');
+    } catch {
+      if (!job.signal.aborted) new Notice('无法打开 PDF 来源，请检查文件是否仍在仓库中。');
+    } finally {
+      if (this.pdfJump === job) this.pdfJump = undefined;
     }
   }
   private removeSelectionActions(): void { this.selectionActions?.remove(); this.selectionActions = undefined; }
