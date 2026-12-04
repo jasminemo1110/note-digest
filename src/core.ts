@@ -12,7 +12,17 @@ export interface SidebarSelection {
   sidebar: true; text: string; context: string; contextOffset: number;
   originalSelection?: SidebarSelection;
 }
-export type DigestSelection = SelectionSnapshot | SidebarSelection;
+export interface PdfVersion { mtime: number; size: number }
+export interface PdfPosition { page: number; offset: number }
+export interface PdfSelection {
+  path: string; pdf: PdfPosition & PdfVersion;
+  text: string; context: string; contextOffset: number;
+  originalSelection?: PdfSelection;
+}
+export type DigestSelection = SelectionSnapshot | SidebarSelection | PdfSelection;
+export function samePdfVersion(expected: PdfVersion, current: PdfVersion | undefined): boolean {
+  return current?.mtime === expected.mtime && current.size === expected.size;
+}
 export type ContextSelection = Pick<DigestSelection, 'text' | 'context' | 'contextOffset'>;
 export const ASSESSMENT_LABELS = {
   natural: '自然、规范', informal: '口语或非正式表达', unnatural: '可以理解，但不够自然',
@@ -133,10 +143,12 @@ export function locateContextExpression(selection: ContextSelection, sourceText:
   return {context:sentence, offset:start, shift:start - offset};
 }
 
-export function contextExpressionSelection(selection: SelectionSnapshot, sourceText: string): SelectionSnapshot | undefined {
-  if (!canCollectSelection(selection)) return;
+export function contextExpressionSelection(selection: SelectionSnapshot | PdfSelection, sourceText: string): SelectionSnapshot | PdfSelection | undefined {
+  if ('source' in selection && !canCollectSelection(selection)) return;
   const match = locateContextExpression(selection, sourceText);
   if (!match) return;
+  if ('pdf' in selection) return {...selection, text:sourceText, context:match.context, contextOffset:match.offset,
+    pdf:{...selection.pdf, offset:selection.pdf.offset + match.shift}, originalSelection:undefined};
   const start = selection.start + match.shift;
   const end = start + sourceText.length;
   const expanded = {...selection, start, end, text:sourceText, context:match.context,
@@ -147,6 +159,7 @@ export function contextExpressionSelection(selection: SelectionSnapshot, sourceT
 type LocateWord = (shift: number, word: string) => {start: number; end: number} | undefined;
 
 export function normalizeWordLookup(selection: SelectionSnapshot, locate?: LocateWord): SelectionSnapshot;
+export function normalizeWordLookup(selection: PdfSelection): PdfSelection;
 export function normalizeWordLookup(selection: DigestSelection): DigestSelection;
 export function normalizeWordLookup(selection: DigestSelection, locate?: LocateWord): DigestSelection {
   const {text, contextOffset} = selection;
@@ -186,6 +199,8 @@ export function normalizeWordLookup(selection: DigestSelection, locate?: LocateW
   if ('sidebar' in selection) return {...selection, text: word, context, contextOffset: wordStart, originalSelection: selection};
 
   const shift = wordStart - offset;
+  if ('pdf' in selection) return {...selection, text:word, context, contextOffset:wordStart,
+    pdf:{...selection.pdf, offset:selection.pdf.offset + shift}, originalSelection:selection};
   const start = selection.start + shift;
   const end = start + word.length;
   const body = articleBody(selection.source);

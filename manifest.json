@@ -1,9 +1,9 @@
 {
   "id": "note-digest",
   "name": "Note Digest",
-  "version": "0.3.56",
+  "version": "0.3.57",
   "minAppVersion": "1.11.5",
-  "description": "Read English Markdown with Chinese translation, contextual explanations, and article summaries.",
+  "description": "Read English Markdown and PDF selections with Chinese translations and contextual explanations, and summarize Markdown articles.",
   "author": "茉白 Jasmine",
   "isDesktopOnly": true
 }

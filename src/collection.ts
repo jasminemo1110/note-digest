@@ -1,4 +1,4 @@
-import { explanationHeadword, canCollectSelection, ASSESSMENT_LABELS, escapeMarkdown, isEnglishWord, isExpressionTitle, validateResult, type DigestResult, type SelectionSnapshot, type SidebarSelection } from './core';
+import { explanationHeadword, canCollectSelection, ASSESSMENT_LABELS, escapeMarkdown, isEnglishWord, isExpressionTitle, samePdfVersion, validateResult, type DigestResult, type PdfPosition, type PdfSelection, type PdfVersion, type SelectionSnapshot, type SidebarSelection } from './core';
 import { showAssessment } from './reading-layout';
 import { mergeCardBody } from './card-update';
 import { shortContext } from './reading-actions';
@@ -20,6 +20,7 @@ interface SidebarWord { id: string; note: WordNote }
 export interface LearningRecord {
   id: string; documentId: string; kind: Kind; anchor: Anchor; context: string;
   originalContext?: string; unlocated?: true;
+  pdf?: PdfPosition;
   result: DigestResult; createdAt: string; active: boolean; savedTo: string[]; deletionPending?: boolean; pendingExplanation?: {result: DigestResult; copies: {path: string; before: string; after: string}[]};
   pendingUndo?: {id: string; paths: string[]};
   wordNote?: WordNote;
@@ -32,6 +33,7 @@ export interface CollectionData {
 }
 export interface StoragePort {
   read(path: string): Promise<string | null>;
+  pdfVersion?(path: string): PdfVersion | undefined;
   /** Must synchronously transform current content, or exclusively create when absent. */
   update(path: string, transform: (current: string | null) => string): Promise<void>;
   persist(data: CollectionData): Promise<void>;
@@ -53,9 +55,14 @@ export function collectionFeedback(report: SaveReport): {text: string; duplicate
 }
 const ID = /^[a-zA-Z0-9-]{1,80}$/;
 const HASH = /^[0-9a-f]{64}$/;
-function validPath(value: unknown): value is string {
+function validFilePath(value: unknown, extension: RegExp): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 1000 && !/[\r\n\0\\]/.test(value) &&
-    !value.startsWith('/') && !value.split('/').some(part => part === '..' || part === '.' || !part) && value.endsWith('.md');
+    !value.startsWith('/') && !value.split('/').some(part => part === '..' || part === '.' || !part) && extension.test(value);
+}
+function validPath(value: unknown): value is string { return validFilePath(value, /\.md$/); }
+function validPdfPath(value: unknown): value is string { return validFilePath(value, /\.pdf$/i); }
+function validPdfPosition(value: PdfPosition): boolean {
+  return !!value && Number.isSafeInteger(value.page) && value.page > 0 && Number.isSafeInteger(value.offset) && value.offset >= 0;
 }
 function validateCardResult(result: DigestResult, kind: Kind): DigestResult {
   const expressionExplanation = kind === 'expression' &&
@@ -80,7 +87,8 @@ export function loadCollection(input: unknown): CollectionData {
   const ids = new Set<string>(); const paths = new Set<string>(); const notes = new Set<string>();
   for (const doc of documents) {
     if (!doc || typeof doc.id !== 'string' || !ID.test(doc.id) || ids.has(doc.id) ||
-        (doc.path !== null && (!validPath(doc.path) || paths.has(doc.path))) || !validPath(doc.notePath) || notes.has(doc.notePath)) throw new Error('收藏来源数据损坏。');
+        (doc.path !== null && (!(validPath(doc.path) || validPdfPath(doc.path)) || paths.has(doc.path))) ||
+        !validPath(doc.notePath) || notes.has(doc.notePath)) throw new Error('收藏来源数据损坏。');
     ids.add(doc.id); if (doc.path) paths.add(doc.path); notes.add(doc.notePath);
   }
   if (documents.some(doc => doc.path && notes.has(doc.path))) throw new Error('学习笔记与原文路径冲突。');
@@ -99,6 +107,7 @@ export function loadCollection(input: unknown): CollectionData {
           record.anchor.location.start < record.anchor.offset || !/^[0-9a-f]{64}$/.test(record.anchor.location.digest))) ||
         (record.originalContext !== undefined && (typeof record.originalContext !== 'string' || record.originalContext.length > 12000)) ||
         (record.unlocated !== undefined && record.unlocated !== true) ||
+        (record.pdf !== undefined && (!record.unlocated || !validPdfPosition(record.pdf))) ||
         typeof record.context !== 'string' || record.context.length > 14400) throw new Error('收藏条目数据损坏。');
     if (record.pendingExplanation !== undefined) {
       const pending = record.pendingExplanation;
@@ -146,8 +155,11 @@ function wordFamilyMarkdown(result: DigestResult): string {
     '- ' + [`**${safe(word)}**`, pronunciation && safe(pronunciation), safe(partOfSpeech), safe(meaning)].filter(Boolean).join(' · '));
   return '\n\n**同族词**\n\n' + words.join('\n');
 }
-function sourceLink(path: string | null): string {
-  return path ? `[返回原文](/${path.split('/').map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16))).join('/')})` : '原文已删除或无法定位';
+function sourceLink(path: string | null, page?: number): string {
+  if (!path) return '原文已删除或无法定位';
+  const url = path.split('/').map(segment => encodeURIComponent(segment).replace(/[!'()*]/g,
+    char => '%' + char.charCodeAt(0).toString(16))).join('/');
+  return page ? `[返回 PDF 第 ${page} 页](/${url}#page=${page})` : `[返回原文](/${url})`;
 }
 function wordNoteHeader(word: WordNote): string { return `<!-- note-digest:word-note:${word.id} -->`; }
 function ownedWordNote(content: string, word: WordNote): boolean {
@@ -238,7 +250,9 @@ function groupedRecordMarkdown(record: LearningCard, historicalWordPrefix = fals
   }
   return text + commonUsagesMarkdown(result) + wordFamilyMarkdown(result) + '\n';
 }
-export function recordMarkdown(record: LearningRecord, _doc: SourceDocument): string {
+export function recordMarkdown(record: LearningRecord, doc: SourceDocument): string {
+  if (record.pdf) return groupedRecordMarkdown(record) + `\n${sourceLink(doc.path, record.pdf.page)}\n\n` +
+    `<!-- note-digest:record-end:${record.id} -->\n`;
   return markedCardMarkdown(record);
 }
 function markedCardMarkdown(record: LearningCard, context?: string): string {
@@ -260,7 +274,7 @@ function savedCardRange(current: string, record: LearningRecord, doc: SourceDocu
     if (end < start || current.indexOf(endMarker, end + endMarker.length) >= 0 ||
         /<!-- note-digest:(?:record:|group:|end:)/.test(current.slice(start + marker.length, end))) throw new Error('卡片边界损坏，已保留内容。');
     const finish = end + endMarker.length + (current[end + endMarker.length] === '\n' ? 1 : 0);
-    if (unchanged && current.slice(start, finish) !== markedCardMarkdown(record).trimStart()) {
+    if (unchanged && current.slice(start, finish) !== recordMarkdown(record, doc).trimStart()) {
       throw new Error('卡片保存后有改动，已保留内容。');
     }
     return {start, end: finish};
@@ -356,6 +370,15 @@ function contextualAnchor(selection: {text: string; context: string; contextOffs
   return {text, block:raw.trim(), offset:start - sentences[0].index - (raw.length - raw.trimStart().length)};
 }
 
+function matchingContextRecords(data: CollectionData, selection: SelectionSnapshot | PdfSelection, kind: Kind, doc: SourceDocument) {
+  const anchor = contextualAnchor(selection);
+  const pdf = 'pdf' in selection ? selection.pdf : undefined;
+  const matches = data.records.filter(record => record.documentId === doc.id && record.kind === kind && record.unlocated &&
+    record.pdf?.page === pdf?.page && record.pdf?.offset === pdf?.offset && record.anchor.text === anchor.text &&
+    (pdf ? record.anchor.block === anchor.block : record.context === selection.context));
+  return {anchor, matches};
+}
+
 async function matchingRecords(data: CollectionData, selection: SelectionSnapshot, kind: Kind, doc: SourceDocument) {
   const body = articleBody(selection.source);
   const range = normalizeCollectionRange(body, selection.start, selection.text, kind === 'word');
@@ -420,10 +443,10 @@ export function compactLegacyCards(current: string, records: LearningRecord[], d
   }
   return {text, count};
 }
-function appendRecord(current: string, record: LearningRecord, isSource: boolean): string {
+function appendRecord(current: string, record: LearningRecord, doc: SourceDocument, isSource: boolean): string {
   if (current.includes(`<!-- note-digest:record:${record.id} -->`)) return current;
   if (isSource && !current.includes(LEARNING_BOUNDARY)) current += '\n\n' + LEARNING_HEADING + LEARNING_BOUNDARY;
-  return appendGrouped(current, record);
+  return appendGroupedCard(current, record.kind, recordMarkdown(record, doc));
 }
 
 /** Serializes collection metadata and writes, including settings and rename events. */
@@ -842,25 +865,31 @@ export class CollectionStore {
       return pending ? '已完成上次更新' : '已更新单词卡';
     });
   }
-  save(selection: SelectionSnapshot, input: DigestResult, kind: Kind, target: SaveTarget): Promise<SaveReport> {
+  save(selection: SelectionSnapshot | PdfSelection, input: DigestResult, kind: Kind, target: SaveTarget): Promise<SaveReport> {
     return this.queue(async () => {
-      if (!validPath(selection.path) || this.isLearningNote(selection.path)) throw new Error('请选择原文章，不要收藏生成的学习笔记。');
-      const current = await this.port.read(selection.path);
-      if (current === null || articleBody(current) !== articleBody(selection.source)) throw new Error('原文已修改或移动，请重新选择后收藏。');
+      const pdf = 'pdf' in selection ? selection.pdf : undefined;
+      const markdown = 'source' in selection ? selection : undefined;
+      if (!(pdf ? validPdfPath(selection.path) && validPdfPosition(pdf) : validPath(selection.path)) || this.isLearningNote(selection.path)) {
+        throw new Error('请选择原文，不要收藏生成的学习笔记。');
+      }
+      const checkPdf = () => {
+        if (pdf && !samePdfVersion(pdf, this.port.pdfVersion?.(selection.path))) throw new Error('PDF 已修改或移动，请重新选择后收藏。');
+      };
+      checkPdf();
+      if (markdown) {
+        const current = await this.port.read(selection.path);
+        if (current === null || articleBody(current) !== articleBody(markdown.source)) throw new Error('原文已修改或移动，请重新选择后收藏。');
+      }
       const result = validateCardResult(input, kind);
       const next = structuredClone(this.data);
       let doc = next.documents.find(doc => doc.path === selection.path);
       if (!doc) {
         const id = this.uuid();
-        const name = selection.path.split('/').pop()!.replace(/\.md$/, '').replace(/[<>:"/\\|?*\[\]#^]/g, '-').slice(0, 48);
+        const name = selection.path.split('/').pop()!.replace(/\.(?:md|pdf)$/i, '').replace(/[<>:"/\\|?*\[\]#^]/g, '-').slice(0, 48);
         doc = {id, path: selection.path, notePath: `Digest/文章学习/${name}--${id}.md`}; next.documents.push(doc);
       }
-      const located = canCollectSelection(selection);
-      const {anchor,matches} = located ? await matchingRecords(next,selection,kind,doc) : {
-        anchor: contextualAnchor(selection),
-        matches: next.records.filter(record => record.documentId === doc.id && record.kind === kind && record.unlocated &&
-          record.anchor.text === selection.text.trim() && record.context === selection.context),
-      };
+      const located = markdown && canCollectSelection(markdown) ? markdown : undefined;
+      const {anchor,matches} = located ? await matchingRecords(next,located,kind,doc) : matchingContextRecords(next,selection,kind,doc);
       // A suggested pattern may have a different title from a literal phrase already saved at this span.
       const title = kind === 'expression' && result.meaning === undefined && result.headword;
       const candidates = title ? matches.filter(record =>
@@ -872,7 +901,7 @@ export class CollectionStore {
         const originalContext = selection.contextOffset === undefined ? undefined :
           shortContext({block:selection.context,offset:selection.contextOffset,text:selection.text});
         record = {id: this.uuid(), documentId: doc.id, kind, anchor, context: selection.context,
-          originalContext, unlocated: located ? undefined : true,
+          originalContext, unlocated: located ? undefined : true, ...(pdf && {pdf:{page:pdf.page, offset:pdf.offset}}),
           result, createdAt: new Date().toISOString(), active: true, savedTo: []}; next.records.push(record);
       }
       if (record.pendingUndo) throw new Error('这条收藏的撤销尚未完成，请在「本文收藏」重试。');
@@ -892,22 +921,24 @@ export class CollectionStore {
         try {
           if (located && target === 'source' && path === independentPath) {
             const latest = await this.port.read(selection.path);
-            if (latest === null || articleBody(latest) !== articleBody(selection.source)) throw new Error('原文已变化，请重新选择后重试。');
+            if (latest === null || articleBody(latest) !== articleBody(located.source)) throw new Error('原文已变化，请重新选择后重试。');
           }
           let existed = false;
           if (path === record.wordNote?.path) await this.updateWordNote(path, content => {
+            checkPdf();
             const base = prepareArticleWordNote(content, record!, doc!);
             existed = base.includes(`<!-- note-digest:record:${record!.id} -->`);
-            return appendRecord(base, record!, false);
+            return appendRecord(base, record!, doc!, false);
           });
           else await this.port.update(path, content => {
+            checkPdf();
             const isSource = path === selection.path;
-            if (isSource && (content === null || articleBody(content) !== articleBody(selection.source))) throw new Error('原文已变化，请重新选择后重试。');
+            if (isSource && (!located || content === null || articleBody(content) !== articleBody(located.source))) throw new Error('原文已变化，请重新选择后重试。');
             const header = `<!-- note-digest:document:${doc!.id} -->`;
             if (!isSource && content !== null && !content.includes(header)) throw new Error('目标笔记不是本插件的学习笔记，已避免覆盖。');
             const base = content ?? `${header}\n# Note Digest 学习笔记\n\n${sourceLink(doc!.path)}\n`;
             existed = base.includes(`<!-- note-digest:record:${record!.id} -->`);
-            return appendRecord(base, record!, isSource);
+            return appendRecord(base, record!, doc!, isSource);
           });
           if (!existed) appended.push(path);
           if (!record.savedTo.includes(path)) record.savedTo.push(path);

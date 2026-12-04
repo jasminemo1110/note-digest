@@ -1,5 +1,5 @@
-import { ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
-import { canCollectSelection, normalizeWordLookup, readingSnapshot, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
+import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
+import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
 import { digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs } from './provider';
 import { articleFileSource, articleFinished, overviewInsertion, planArticleSummary, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
@@ -19,6 +19,7 @@ import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
+import { isPdfTextRange, pdfSelection } from './pdf-selection';
 
 type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): number}};
 type SelectionAction = {label: string; activate: () => void};
@@ -86,20 +87,21 @@ export default class NoteDigestPlugin extends Plugin {
       if (!extendsSelection) return;
       this.removeSelectionActions();
       const selection = window.getSelection();
-      if (selection) this.offerResultActions(selection);
+      if (selection && !this.offerResultActions(selection) && this.pdfViewForSelection(selection)) this.offerPdfAction(selection);
     });
     this.registerDomEvent(document, 'keydown', event => {
       if (!/^[dn]$/i.test(event.key)) return;
       const selection = window.getSelection();
       const view = this.articleViewForSelection(selection);
-      const sidebar = this.readSidebarSelection(selection, false);
+      const pdf = this.pdfViewForSelection(selection);
+      const sidebar = pdf ? undefined : this.readSidebarSelection(selection, false);
       const target = event.target instanceof Element ? event.target : null;
       const action = readingShortcut(event, {
-        reading: !!sidebar || view?.getMode() === 'preview',
-        selectionInside: !!sidebar || !!view,
+        reading: !!pdf || !!sidebar || view?.getMode() === 'preview',
+        selectionInside: !!pdf || !!sidebar || !!view,
         editable: isSelectionControl(target) || !!document.querySelector('.modal-container'),
       });
-      if (!action || (sidebar && action === 'quote')) return;
+      if (!action || ((sidebar || pdf) && action === 'quote')) return;
       event.preventDefault(); event.stopPropagation(); this.removeSelectionActions();
       void this.capture(action);
     });
@@ -110,9 +112,14 @@ export default class NoteDigestPlugin extends Plugin {
       const selection = window.getSelection();
       if (!selection || !selection.rangeCount) return;
       if (this.offerResultActions(selection)) return;
+      if (this.pdfViewForSelection(selection)) { this.offerPdfAction(selection); return; }
       if (!this.readSidebarSelection(selection, false) && !this.articleViewForSelection(selection)) return;
       this.showSelectionActions(selection.getRangeAt(0), [{label:'Digest', activate: () => { void this.capture(); }}]);
     });
+    this.registerDomEvent(document, 'scroll', event => {
+      if (this.selectionActions?.classList.contains('note-digest-pdf-selection') && event.target instanceof Element &&
+          event.target.closest('.workspace-leaf-content[data-type="pdf"]')) this.removeSelectionActions();
+    }, {capture:true, passive:true});
     this.registerMarkdownPostProcessor(async (element, context) => {
       const section = context.getSectionInfo(element);
       if (section) this.renderedSections.set(element, {path: context.sourcePath, lineStart: section.lineStart, lineEnd: section.lineEnd, text: section.text});
@@ -168,9 +175,9 @@ export default class NoteDigestPlugin extends Plugin {
       if (leaf.view instanceof MarkdownView && (!path || leaf.view.file?.path === path)) leaf.view.previewMode.rerender(true);
     }
   }
-  async collect(selection: SelectionSnapshot, result: DigestResult, kind: Kind, target: SaveTarget) {
+  async collect(selection: SelectionSnapshot | PdfSelection, result: DigestResult, kind: Kind, target: SaveTarget) {
     const report = await this.collection.save(selection, result, kind, target);
-    this.refreshHighlights(selection.path);
+    if ('source' in selection) this.refreshHighlights(selection.path);
     return {...collectionFeedback(report), undo: report.undo};
   }
   async undoCollectionSave(undo: SaveUndo | string): Promise<{text: string; complete: boolean}> {
@@ -195,6 +202,10 @@ export default class NoteDigestPlugin extends Plugin {
   async revealRecord(path: string, id: string): Promise<void> {
     const record = this.collection.recordsFor(path,true).find(record => record.id === id);
     const file = this.app.vault.getAbstractFileByPath(path);
+    if (record?.pdf && file instanceof TFile) {
+      await this.app.workspace.openLinkText(`${path}#page=${record.pdf.page}`, '', false);
+      return;
+    }
     if (!record || record.unlocated || !(file instanceof TFile)) { new Notice('原文位置不可用。'); return; }
     const source = await this.app.vault.read(file);
     const offset = locateAnchor(source, record.anchor);
@@ -212,10 +223,11 @@ export default class NoteDigestPlugin extends Plugin {
     }
   }
   private removeSelectionActions(): void { this.selectionActions?.remove(); this.selectionActions = undefined; }
-  private showSelectionActions(range: Range, actions: SelectionAction[]): void {
+  private showSelectionActions(range: Range, actions: SelectionAction[], pdf = false): void {
     this.removeSelectionActions();
     const rect = range.getBoundingClientRect();
     const group = document.body.createDiv({cls:'note-digest-selection', attr:{role:'group','aria-label':'选区操作'}});
+    if (pdf) group.classList.add('note-digest-pdf-selection');
     for (const {label, activate} of actions) {
       const button = group.createEl('button', {text:label});
       button.onmousedown = event => event.preventDefault();
@@ -224,9 +236,27 @@ export default class NoteDigestPlugin extends Plugin {
         activate();
       };
     }
-    group.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - group.offsetWidth - 8)) + 'px';
-    group.style.top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - group.offsetHeight - 8)) + 'px';
+    const maxLeft = window.innerWidth - group.offsetWidth - 8;
+    const maxTop = window.innerHeight - group.offsetHeight - 8;
+    let left = rect.left;
+    let top = rect.bottom + 6;
+    if (pdf && (top > maxTop || rect.top < 56)) {
+      // Other PDF toolbars can occupy the space above the selection or flip below it near the top.
+      const right = rect.right + 8;
+      const before = rect.left - group.offsetWidth - 8;
+      if (right <= maxLeft || before >= 8) {
+        left = right <= maxLeft ? right : before;
+        top = rect.top;
+      } else {
+        top = top > maxTop ? rect.top - group.offsetHeight - 58 : rect.bottom + 54;
+      }
+    }
+    group.style.left = Math.max(8, Math.min(left, maxLeft)) + 'px';
+    group.style.top = Math.max(8, Math.min(top, maxTop)) + 'px';
     this.selectionActions = group;
+  }
+  private offerPdfAction(selection: Selection): void {
+    this.showSelectionActions(selection.getRangeAt(0), [{label:'Digest', activate: () => { void this.capture(); }}], true);
   }
   private offerResultActions(selection: Selection): boolean {
     if (selection.isCollapsed) return false;
@@ -410,6 +440,7 @@ export default class NoteDigestPlugin extends Plugin {
   }
   private async showDigest(selection?: DigestSelection, regenerate = false, batch?: {article: ArticleSummary; index: number},
     navigation?: ResultNavigation): Promise<void> {
+    if (selection && 'pdf' in selection) { new Notice('PDF 选区可使用「翻译」或「语境解释」。'); return; }
     const active = this.app.workspace.getActiveFile();
     const file = selection && 'sidebar' in selection ? null : active;
     if ((!selection || 'path' in selection) && (!file || file.extension !== 'md' ||
@@ -546,12 +577,13 @@ export default class NoteDigestPlugin extends Plugin {
         error instanceof Error ? error.message : '无法打开摘要。', false, article.selection);
     }
   }
-  async restoreResultFromHistory(source?: Pick<SelectionSnapshot, 'path' | 'source'>): Promise<boolean | undefined> {
+  async restoreResultFromHistory(source?: Pick<SelectionSnapshot, 'path' | 'source'> | Pick<PdfSelection, 'path' | 'pdf'>): Promise<boolean | undefined> {
     const generation = ++this.generation;
     this.removeSelectionActions();
     const current = () => generation === this.generation && !this.stopped;
     try {
-      if (source && await this.storage.read(source.path) !== source.source) {
+      if (source && 'pdf' in source) this.checkPdfSource(source);
+      if (source && 'source' in source && await this.storage.read(source.path) !== source.source) {
         throw new Error('原文已修改或移除，请重新选择后查询。');
       }
       if (current()) return true;
@@ -579,7 +611,7 @@ export default class NoteDigestPlugin extends Plugin {
       const {view} = leaf;
       const root = leaf.getRoot();
       if (!(view instanceof DigestView) && root !== workspace.leftSplit && root !== workspace.rightSplit) return;
-      if (view instanceof MarkdownView || view.containerEl.checkVisibility?.() === false) return;
+      if (view instanceof MarkdownView || view.getViewType() === 'pdf' || view.containerEl.checkVisibility?.() === false) return;
       if (view instanceof DigestView) {
         const result = view.resultExcerpt(selection, includeContext);
         if (result?.digest) selected = {selection:result.digest, navigation:{view, region:result.region}};
@@ -590,6 +622,22 @@ export default class NoteDigestPlugin extends Plugin {
       return !!selected;
     });
     return selected;
+  }
+  private pdfViewForSelection(selection: Selection | null): FileView | undefined {
+    if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!isPdfTextRange(range)) return;
+    return this.app.workspace.getLeavesOfType('pdf').map(leaf => leaf.view).find((view): view is FileView =>
+      view instanceof FileView && view.file?.extension.toLowerCase() === 'pdf' &&
+      view.contentEl.contains(range.startContainer) && view.contentEl.contains(range.endContainer));
+  }
+  private readPdfSelection(view: FileView, selection: Selection, forLookup: boolean): PdfSelection {
+    if (!view.file) throw new Error('找不到 PDF 原文。');
+    const selected = pdfSelection(selection.getRangeAt(0), view.file.path, view.file.stat);
+    return forLookup ? normalizeWordLookup(selected) : selected;
+  }
+  private checkPdfSource(source: Pick<PdfSelection, 'path' | 'pdf'>): void {
+    if (!samePdfVersion(source.pdf, this.storage.pdfVersion?.(source.path))) throw new Error('PDF 已修改或移动，请重新选择。');
   }
   private articleViewForSelection(selection: Selection | null): MarkdownView | undefined {
     if (!selection?.anchorNode || !selection.focusNode || !selection.toString().trim()) return;
@@ -680,6 +728,8 @@ export default class NoteDigestPlugin extends Plugin {
   }
   private async latestSelection(fallback?: DigestSelection, forLookup = false): Promise<SelectionRead> {
     const live = window.getSelection();
+    const pdf = this.pdfViewForSelection(live);
+    if (pdf) return {selection:this.readPdfSelection(pdf, live!, forLookup), navigation:'new'};
     const sidebar = this.readSidebarSelection(live);
     if (sidebar) {
       if (sidebar.selection.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
@@ -692,7 +742,7 @@ export default class NoteDigestPlugin extends Plugin {
       editor?.getSelection().trim() && (editor.hasFocus() || !fallback || 'path' in fallback) ?
         await this.readArticleSelection(null, active, forLookup) : undefined;
     if (captured) {
-      if (captured.start >= 0 && fallback && 'path' in fallback && captured.path === fallback.path &&
+      if (captured.start >= 0 && fallback && 'source' in fallback && captured.path === fallback.path &&
           captured.source === fallback.source && captured.start === fallback.start &&
           captured.end === fallback.end && captured.text === fallback.text &&
           captured.originalSelection?.text === fallback.originalSelection?.text &&
@@ -708,7 +758,7 @@ export default class NoteDigestPlugin extends Plugin {
   async runSelectionAction(action: 'translate' | 'explain', fallback?: DigestSelection): Promise<void> {
     try {
       const {selection, navigation} = await this.latestSelection(fallback, true);
-      if (isLongSelection(selection.text)) throw new Error('请选择词语、短语或短句。多段文字可使用「Digest 选中段落」。');
+      if (!('pdf' in selection) && isLongSelection(selection.text)) throw new Error('请选择词语、短语或短句。多段文字可使用「Digest 选中段落」。');
       await this.run(selection, action, false, navigation);
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }
@@ -716,19 +766,23 @@ export default class NoteDigestPlugin extends Plugin {
     if (action === 'quote' && this.quoteBusy) return;
     if (action === 'quote') this.quoteBusy = true;
     try {
-      sidebar ??= this.readSidebarSelection(window.getSelection());
+      const live = window.getSelection();
+      const pdf = !sidebar && this.pdfViewForSelection(live);
+      if (pdf && action === 'quote') throw new Error('请用 Digest 打开 PDF 选区，再收藏到独立学习笔记。');
+      if (!pdf) sidebar ??= this.readSidebarSelection(live);
       if (sidebar && action === 'quote') throw new Error('侧栏词语可在「语境解释」中收藏到独立学习笔记。');
       if (sidebar && sidebar.selection.text.length > 12000) throw new Error('请选择 1–12,000 字符的英文内容。');
       const previousGeneration = this.generation;
-      const selected = sidebar ? normalizeWordLookup(sidebar.selection) : await this.readArticleSelection(undefined, undefined, action === 'digest');
+      const selected = pdf ? this.readPdfSelection(pdf, live!, true) : sidebar ? normalizeWordLookup(sidebar.selection) :
+        await this.readArticleSelection(live, undefined, action === 'digest');
       if (this.stopped || previousGeneration !== this.generation) return;
       const navigation = sidebar?.navigation ?? 'new';
-      if (action === 'digest' && isLongSelection(selected.text)) {
+      if (action === 'digest' && !pdf && isLongSelection(selected.text)) {
         const generation = ++this.generation; const panel = await this.resultPanel(navigation);
         if (generation === this.generation && !this.stopped && this.prepareResult(panel, navigation)) panel.render(selected,undefined,'','idle');
         return;
       }
-      const quote = action === 'quote' && 'path' in selected ? selected : undefined;
+      const quote = action === 'quote' && 'source' in selected ? selected : undefined;
       const requestGeneration = this.generation + 1;
       const result = await this.run(selected, 'translate', false, navigation);
       if (quote && result && requestGeneration === this.generation && !this.stopped) {
@@ -744,7 +798,8 @@ export default class NoteDigestPlugin extends Plugin {
     const panel = await this.resultPanel(navigation);
     if (generation !== this.generation || this.stopped || !this.prepareResult(panel, navigation)) return;
     try {
-      const article = 'path' in selection ? selection : undefined;
+      const article = 'source' in selection ? selection : undefined;
+      if ('pdf' in selection) this.checkPdfSource(selection);
       const file = article ? this.app.vault.getFileByPath(article.path) : null;
       if (article && (!file || await this.app.vault.read(file) !== article.source)) throw new Error('原文已修改，请重新选择。');
       if (generation !== this.generation) return;
@@ -759,6 +814,7 @@ export default class NoteDigestPlugin extends Plugin {
         : await digest(selection, action, key ?? '', requestUrl, options);
       if (generation !== this.generation) return;
       if (article && file && await this.app.vault.read(file) !== article.source) throw new Error('原文已修改，请重新选择。');
+      if ('pdf' in selection) this.checkPdfSource(selection);
       if (generation !== this.generation) return;
       panel.render(selection, result, '', action);
       return result;

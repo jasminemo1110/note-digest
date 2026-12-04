@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {build} from 'esbuild';
-import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAnnotationRemoval,type DigestResult,type InsertionReceipt,type SelectionSnapshot} from '../src/core';
+import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAnnotationRemoval,type DigestResult,type InsertionReceipt,type PdfSelection,type SelectionSnapshot} from '../src/core';
 import {proseText} from '../src/markdown-source';
 import {planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
 import {changeSectionTranslation} from '../src/section-translation';
@@ -45,6 +45,26 @@ function setup() {
 }
 const selected=snapshot('a.md','A compelling argument.','compelling');
 const explained:DigestResult={translation:'有说服力的',pronunciation:'/kəmˈpelɪŋ/',meaning:'含义',usage:'用法',example:'例句',assessment:{status:'natural',explanation:'不应显示这句话',correction:null}};
+test('PDF results open in the ordinary learning panel with page-specific independent collection', async () => {
+  const {view,document,calls,plugin} = setup();
+  const selection: PdfSelection = {path:'Books/Reading.pdf', pdf:{page:4, offset:10, mtime:10, size:50},
+    text:'compelling', context:'A compelling story.', contextOffset:2};
+  plugin.collection.recordsFor = (() => [{id:'pdf-card', kind:'word', anchor:{text:'compelling'}, result:explained,
+    pdf:{page:4, offset:10}, unlocated:true, active:true, savedTo:['a.md']}]) as any;
+  view.render(selection, explained, '', 'explain');
+  const labels = [...document.querySelectorAll('button')].map(button => button.textContent);
+  assert.deepEqual(labels.slice(0, 2), ['翻译', '语境解释']);
+  assert.ok(!labels.includes('Digest 全文'));
+  assert.ok(!labels.includes('取消收藏高亮'));
+  assert.ok(labels.includes('返回 PDF 第 4 页'));
+  assert.match(document.body.textContent!, /Reading\.pdf · 第 4 页/);
+  assert.equal(document.querySelector('[aria-label="收藏保存位置"]'), null);
+  const save = document.querySelector('.note-digest-save .mod-cta') as HTMLButtonElement;
+  await save.onclick!(new (domEvent(document))('click') as any);
+  assert.deepEqual(calls[0], ['collect', selection, explained, 'word', 'note']);
+  view.render(selection, {translation:'有说服力的'}, '', 'translate');
+  assert.ok(![...document.querySelectorAll('button')].some(button => /添加|括号/.test(button.textContent!)));
+});
 test('both lookup modes describe the actual selection adjustment, separately from the explanation headword', () => {
   const {view,document,calls} = setup();
   const source = 'A drought ends. It rains steadily.';

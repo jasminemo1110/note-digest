@@ -11,12 +11,17 @@ export function vaultStorage(app: App, persist: (data: CollectionData) => Promis
   }
   return {
     persist,
+    pdfVersion(path) {
+      const file = app.vault.getFileByPath(path);
+      return file?.extension.toLowerCase() === 'pdf' ? file.stat : undefined;
+    },
     async read(path) {
       const file = app.vault.getAbstractFileByPath(path);
-      if (!(file instanceof TFile)) return null;
+      if (!(file instanceof TFile) || file.extension !== 'md') return null;
       const content = await app.vault.read(file); assertSaved(path, content); return content;
     },
     async update(path, transform) {
+      if (!path.endsWith('.md')) throw new Error('学习内容只能写入 Markdown 笔记。');
       let file = app.vault.getAbstractFileByPath(path);
       if (!file) {
         const segments = path.split('/'); segments.pop(); let folderPath = '';

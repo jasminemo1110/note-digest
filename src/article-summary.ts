@@ -1,5 +1,5 @@
 import { articleBody, articleStart, frontmatterEnd, paragraphRanges, readingProjection, savedSummaryRanges, SUMMARY_CALLOUT, SUMMARY_START, SUMMARY_END } from './anchors';
-import { escapeMarkdown, rebaseSelectionAfterInsertion, type DigestSelection, type InsertionReceipt } from './core';
+import { escapeMarkdown, rebaseSelectionAfterInsertion, type SelectionSnapshot, type SidebarSelection, type InsertionReceipt } from './core';
 import { parseMarkdown, proseText } from './markdown-source';
 import type { RootContent } from 'mdast';
 
@@ -14,7 +14,7 @@ export interface DigestBatch { parts: ArticlePart[]; label?: string }
 export interface ArticleSummary {
   path: string;
   source: string;
-  selection?: DigestSelection;
+  selection?: SelectionSnapshot | SidebarSelection;
   parts: ArticlePart[];
   supplements?: ArticleSupplement[];
   sections: SectionSummary[];
@@ -48,7 +48,7 @@ export function selectDigestBatch(plan: ArticleSummary, index: number): ArticleS
     ...(index === batches.length - 1 && supplements && {supplements})};
 }
 
-export function planSelectedSummary(selection: DigestSelection): ArticleSummary {
+export function planSelectedSummary(selection: SelectionSnapshot | SidebarSelection): ArticleSummary {
   if ('path' in selection) {
     const start = articleStart(selection.source);
     const end = articleBody(selection.source).length;

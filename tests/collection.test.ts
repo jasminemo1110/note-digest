@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { collectionFeedback, CollectionStore, loadCollection, recordMarkdown, SIDEBAR_NOTE_PATH, type CollectionData, type StoragePort } from '../src/collection';
-import { readingSnapshot, snapshot, type DigestResult } from '../src/core';
+import { readingSnapshot, snapshot, type DigestResult, type PdfSelection } from '../src/core';
 import { articleBody, locateAnchor, LEARNING_BOUNDARY, LEARNING_HEADING } from '../src/anchors';
 import { addWordVocabulary, wordNoteBody } from '../src/word-vocabulary';
 import { appendClaudianCalloutToWordNote, insertClaudianCalloutInWordNote } from '../src/claudian-callout';
@@ -21,6 +21,50 @@ function fixture(initial?: CollectionData) {
   return {files, store, port, durable: () => durable, fail: (value: string) => failPath=value, failPersist:(value:boolean) => persistFails=value};
 }
 const select = () => snapshot(path, source, 'compelling', source.indexOf('compelling'));
+test('PDF notes record the page per card and never read or write the PDF as Markdown', async () => {
+  const f = fixture();
+  const pdfPath = 'Books/Reading Notes.pdf';
+  let version = {mtime:100, size:200};
+  f.port.pdfVersion = path => path === pdfPath ? version : undefined;
+  const read = f.port.read;
+  f.port.read = async path => { assert.notEqual(path, pdfPath); return read(path); };
+  const selection: PdfSelection = {path:pdfPath, pdf:{...version, page:2, offset:20},
+    text:'compelling', context:'A compelling argument.', contextOffset:2};
+  const saved = await f.store.save(selection, result, 'word', 'both');
+  const note = saved.targets[0].path;
+  assert.deepEqual(saved.targets.map(target => target.path), ['Digest/单词学习/compelling.md']);
+  assert.match(f.files.get(note)!, /\[返回 PDF 第 2 页\]\(\/Books\/Reading%20Notes\.pdf#page=2\)/);
+  assert.match(f.files.get(note)!, /A compelling argument\\\./);
+  const second = await f.store.save({...selection, pdf:{...selection.pdf, page:3}}, result, 'word', 'source');
+  assert.equal(second.targets[0].path, note);
+  assert.match(f.files.get(note)!, /Reading%20Notes\.pdf#page=3/);
+  const samePage = await f.store.save({...selection, pdf:{...selection.pdf, offset:42}}, result, 'word', 'note');
+  assert.notEqual(saved.record.id, samePage.record.id);
+  assert.equal((await f.store.undoSave(samePage.undo!))?.complete, true);
+  const restarted = new CollectionStore(loadCollection(f.durable()), f.port, () => 'after-restart');
+  assert.equal((await restarted.save(selection, result, 'word', 'note')).record.id, saved.record.id);
+  assert.deepEqual(restarted.recordsFor(pdfPath).map(record => record.pdf?.page), [2, 3]);
+  version = {...version, mtime:101};
+  await assert.rejects(() => restarted.save(selection, result, 'word', 'note'), /PDF 已修改/);
+  assert.equal(f.files.has(pdfPath), false);
+});
+
+test('PDF quotes share a document notebook and can be undone without affecting other pages', async () => {
+  const f = fixture();
+  const version = {mtime:100, size:200};
+  f.port.pdfVersion = () => version;
+  const selection: PdfSelection = {path:'Books/Notes.PDF', pdf:{...version,page:1,offset:0},
+    text:'Education takes time.', context:'Education takes time.', contextOffset:0};
+  const saved = await f.store.save(selection, {translation:'教育需要时间。'}, 'quote', 'note');
+  const next = await f.store.save({...selection, pdf:{...selection.pdf,page:6}}, {translation:'教育需要时间。'}, 'quote', 'note');
+  const note = saved.targets[0].path;
+  assert.match(note, /^Digest\/文章学习\/Notes--/);
+  assert.equal(next.targets[0].path, note);
+  assert.match(f.files.get(note)!, /Education takes time\\\./);
+  assert.equal((await f.store.undoSave(next.undo!))?.complete, true);
+  assert.match(f.files.get(note)!, /Notes\.PDF#page=1/);
+  assert.doesNotMatch(f.files.get(note)!, /Notes\.PDF#page=6/);
+});
 test('word note callouts survive a new card and removal of the original card', async () => {
   const f = fixture();
   const original = await f.store.save(select(), result, 'word', 'note');

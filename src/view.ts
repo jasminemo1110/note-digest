@@ -7,7 +7,7 @@ import type { ClaudianExcerpt } from './claudian-draft';
 import { makeAnchor } from './anchors';
 import { isLongSelection, resultMode, showAssessment, type ParagraphTranslation } from './reading-layout';
 import { savedSectionTranslation } from './section-translation';
-import { explanationHeadword, canCollectSelection, contextExpressionSelection, isEnglishWord, translationInsertion, ASSESSMENT_LABELS, rebaseSelectionAfterInsertion, type InsertionReceipt, type Action, type ContextExpression, type DigestResult, type DigestSelection, type SelectionSnapshot, type SidebarSelection } from './core';
+import { explanationHeadword, canCollectSelection, contextExpressionSelection, isEnglishWord, translationInsertion, ASSESSMENT_LABELS, rebaseSelectionAfterInsertion, type InsertionReceipt, type Action, type ContextExpression, type DigestResult, type DigestSelection, type PdfSelection, type SelectionSnapshot, type SidebarSelection } from './core';
 export const VIEW_TYPE = 'note-digest-learning';
 interface WordAnnotation {
   label: '音标' | '含义';
@@ -19,7 +19,7 @@ interface WordAnnotations {
   added: WordAnnotation[];
 }
 type ResultPage = {
-  source?: Pick<SelectionSnapshot, 'path' | 'source'>;
+  source?: Pick<SelectionSnapshot, 'path' | 'source'> | Pick<PdfSelection, 'path' | 'pdf'>;
   restore: () => void;
 };
 type ResultHistoryEntry = {page: ResultPage; scroll: number};
@@ -91,13 +91,13 @@ export class DigestView extends ItemView {
     if (selection.contextOffset !== undefined) {
       return shortContext({block:selection.context,offset:selection.contextOffset,text:selection.text});
     }
-    if ('path' in selection) {
+    if ('source' in selection) {
       try { return shortContext(makeAnchor(selection.source,selection.start,selection.text)); }
       catch { /* The selection itself is available even when the paragraph cannot be located. */ }
     }
     return selection.text;
   }
-  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full'): void {
+  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full', pdf = false): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
     this.renderResultNavigation(actions);
     const choices = [
@@ -107,6 +107,7 @@ export class DigestView extends ItemView {
       ['Digest 选中段落', 'summarize', () => this.plugin.summarizeSelection(this.selectionView)],
     ] as const;
     for (const [label, action, run] of choices) {
+      if (pdf && (action === 'full' || action === 'summarize')) continue;
       const button = actions.createEl('button', {text:label, attr:{'aria-pressed':String(action === mode)}});
       // Keep the text selection alive until the handler captures its current range.
       button.onmousedown = event => event.preventDefault();
@@ -154,13 +155,17 @@ export class DigestView extends ItemView {
         restore: () => this.render(selection, result, status, mode, wordAnnotations),
       };
     }
-    this.renderToolbar(el, selection ? mode : undefined);
+    const pdf = selection && 'pdf' in selection ? selection : undefined;
+    const active = this.app.workspace.getActiveFile();
+    this.renderToolbar(el, selection ? mode : undefined, !!pdf || (!selection && active?.extension?.toLowerCase() === 'pdf'));
     if (!selection) {
-      el.createEl('p', {text: '在文章或侧栏中选择英文，再点击 Digest 或按 D。'});
-      const path = this.app.workspace.getActiveFile()?.path; if (path) this.renderCollection(path); return;
+      el.createEl('p', {text: '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。'});
+      if (active) this.renderCollection(active.path); return;
     }
-    const article = 'path' in selection ? selection : undefined;
-    if (!article) el.createEl('p', {text: '侧栏 · 临时选区', cls:'note-digest-muted'});
+    const article = 'source' in selection ? selection : undefined;
+    const savedSource = article ?? pdf;
+    if (pdf) el.createEl('p', {text:`${pdf.path.split('/').at(-1)} · 第 ${pdf.pdf.page} 页`, cls:'note-digest-muted'});
+    else if (!article) el.createEl('p', {text: '侧栏 · 临时选区', cls:'note-digest-muted'});
     if (mode === 'idle') {
       el.createEl('p', {text:'已选中较长文字。请选择「Digest 选中段落」或「Digest 全文」。',cls:'note-digest-muted'}); return;
     }
@@ -170,7 +175,7 @@ export class DigestView extends ItemView {
         cls:'note-digest-muted note-digest-selection-adjustment'});
     }
     if (!result) {
-      if (!isLongSelection(selection.text)) el.createEl('p',{text:selection.text,cls:'note-digest-original'});
+      if (pdf || !isLongSelection(selection.text)) el.createEl('p',{text:selection.text,cls:'note-digest-original'});
       if (status && !status.startsWith('正在')) this.regenerateSelection(el, selection, mode, '重试');
       return;
     }
@@ -212,8 +217,8 @@ export class DigestView extends ItemView {
       }
       for (const [key,label] of [['meaning','语境含义'],['usage','用法'],['example','例句']] as const) {
         if (result[key]) { explanation.createEl('h3',{text:label}); explanation.createEl('p',{text:result[key],cls:'note-digest-result'}); }
-        if (key === 'usage' && article && result.contextExpression) {
-          this.renderContextExpression(explanation, article, result.contextExpression);
+        if (key === 'usage' && savedSource && result.contextExpression) {
+          this.renderContextExpression(explanation, savedSource, result.contextExpression);
         }
       }
       if (result.assessment && showAssessment(result.assessment)) {
@@ -241,9 +246,9 @@ export class DigestView extends ItemView {
       }
     }
     this.regenerateSelection(el, selection, mode);
-    if (article) {
-      this.renderSave(article,result,mode);
-      this.renderCollection(article.path);
+    if (savedSource) {
+      this.renderSave(savedSource,result,mode);
+      this.renderCollection(savedSource.path);
     } else if ('sidebar' in selection && mode === 'explain') {
       this.renderSidebarSave(selection, result);
     }
@@ -256,7 +261,7 @@ export class DigestView extends ItemView {
     const original = lookup.createEl('h3', {text:word, cls:'note-digest-original'});
     this.claudianContexts.set(original, context);
     let target: SelectionSnapshot | undefined;
-    if ('path' in selection) {
+    if ('source' in selection) {
       const raw = selection.source.slice(selection.start, selection.end);
       if (raw.trim() === word) {
         const start = selection.start + raw.length - raw.trimStart().length;
@@ -537,7 +542,7 @@ export class DigestView extends ItemView {
       try {
         const saved = await this.plugin.saveOverview(article);
         if (revision !== this.renderRevision) return;
-        if (saved.receipt && this.selectionView && 'path' in this.selectionView) {
+        if (saved.receipt && this.selectionView && 'source' in this.selectionView) {
           this.selectionView = rebaseSelectionAfterInsertion(this.selectionView, saved.receipt) ?? this.selectionView;
         }
         this.renderArticleSummary(article.path, saved.article, saved.receipt ? '已添加到文首。' : '文首已有这份摘要。');
@@ -572,7 +577,7 @@ export class DigestView extends ItemView {
       }
     };
   }
-  private renderContextExpression(el: HTMLElement, selection: SelectionSnapshot, expression: ContextExpression): void {
+  private renderContextExpression(el: HTMLElement, selection: SelectionSnapshot | PdfSelection, expression: ContextExpression): void {
     const source = contextExpressionSelection(selection, expression.sourceText);
     if (!source) return;
     const card = el.createDiv({cls:'note-digest-context-expression'});
@@ -629,20 +634,23 @@ export class DigestView extends ItemView {
     return {message, setUndo};
   }
 
-  private renderSave(selection: SelectionSnapshot, result: DigestResult, mode: Action): void {
-    const located = canCollectSelection(selection);
+  private renderSave(selection: SelectionSnapshot | PdfSelection, result: DigestResult, mode: Action): void {
+    const located = 'source' in selection && canCollectSelection(selection) ? selection : undefined;
     const el=this.contentEl.createDiv({cls:'note-digest-save'});
     el.createEl('h3',{text:'收藏到学习笔记'});
-    const targetLabel=el.createEl('label',{text:'保存位置 '});
-    const target=targetLabel.createEl('select',{attr:{'aria-label':'收藏保存位置'}});
-    if (located) {
-      target.createEl('option',{value:'both',text:'末尾及独立笔记'});
-      target.createEl('option',{value:'source',text:'只有末尾'});
-    } else {
-      el.createEl('p',{text:'无法确认选区在原文中的位置，仍可保存到独立学习笔记。',cls:'note-digest-muted'});
+    let target: HTMLSelectElement | undefined;
+    if ('source' in selection) {
+      const targetLabel=el.createEl('label',{text:'保存位置 '});
+      target=targetLabel.createEl('select',{attr:{'aria-label':'收藏保存位置'}});
+      if (located) {
+        target.createEl('option',{value:'both',text:'末尾及独立笔记'});
+        target.createEl('option',{value:'source',text:'只有末尾'});
+      } else {
+        el.createEl('p',{text:'无法确认选区在原文中的位置，仍可保存到独立学习笔记。',cls:'note-digest-muted'});
+      }
+      target.createEl('option',{value:'note',text:'只有独立学习笔记'});
+      target.value=located ? 'both' : 'note';
     }
-    target.createEl('option',{value:'note',text:'只有独立学习笔记'});
-    target.value=located ? 'both' : 'note';
     const label=el.createEl('label',{text:'分类 '});
     const category=label.createEl('select',{attr:{'aria-label':'收藏分类'}});
     if (mode==='explain') {
@@ -657,14 +665,14 @@ export class DigestView extends ItemView {
       if (el.isConnected) { this.renderCollection(selection.path); refreshUpdate(); }
     };
     const {message, setUndo} = this.renderSaveAction(el, save,
-      () => this.plugin.collect(selection,result,category.value as Kind,target.value as SaveTarget), refreshCollection);
+      () => this.plugin.collect(selection,result,category.value as Kind,(target?.value ?? 'note') as SaveTarget), refreshCollection);
     if (mode === 'explain' && located) {
       const updateArea = el.createDiv({cls:'note-digest-actions'});
       const showWordUpdate = () => { updateArea.style.display = category.value === 'word' ? '' : 'none'; };
       category.onchange = showWordUpdate;
       showWordUpdate();
       const showUpdate = async () => {
-        const matches = await this.plugin.collection.matchingWords(selection);
+        const matches = await this.plugin.collection.matchingWords(located);
         if (!el.isConnected) return;
         updateArea.replaceChildren();
         if (!matches.length) return;
@@ -693,7 +701,7 @@ export class DigestView extends ItemView {
           if (choose) choose.disabled = true;
           message.classList.remove('note-digest-save-duplicate');
           message.textContent = '正在更新…';
-          try { message.textContent = await this.plugin.collection.updateExplanation(selection,card.id,result); }
+          try { message.textContent = await this.plugin.collection.updateExplanation(located,card.id,result); }
           catch (error) { message.textContent = error instanceof Error ? error.message : '更新失败，请重试。'; }
           finally {
             save.disabled = false;
@@ -718,14 +726,16 @@ export class DigestView extends ItemView {
     const records=this.plugin.collection.recordsFor(path,true);if(!records.length)return;
     const list=this.contentEl.createDiv({cls:'note-digest-collection'});
     list.createEl('h3',{text:`本文收藏（${records.length}）`});
-    const compact=list.createEl('button',{text:'整理旧版卡片并分组'});
-    const status=list.createEl('p',{cls:'note-digest-result',attr:{role:'status'}});
-    compact.onclick=async()=>{
-      compact.disabled=true;
-      try { status.textContent=await this.plugin.collection.compact(path); }
-      catch { status.textContent='整理失败，请稍后重试。'; }
-      finally { compact.disabled=false; }
-    };
+    if (/\.md$/.test(path)) {
+      const compact=list.createEl('button',{text:'整理旧版卡片并分组'});
+      const status=list.createEl('p',{cls:'note-digest-result',attr:{role:'status'}});
+      compact.onclick=async()=>{
+        compact.disabled=true;
+        try { status.textContent=await this.plugin.collection.compact(path); }
+        catch { status.textContent='整理失败，请稍后重试。'; }
+        finally { compact.disabled=false; }
+      };
+    }
     const notePath=this.plugin.collection.notePathFor(path);
     if(notePath && this.app.vault.getAbstractFileByPath(notePath)) {
       const open=list.createEl('button',{text:'打开独立学习笔记'});
@@ -744,7 +754,10 @@ export class DigestView extends ItemView {
           open.onclick=()=>{void this.app.workspace.openLinkText(wordNote,'',false);};
         }
         let remove: HTMLButtonElement | undefined;
-        if (!record.unlocated) {
+        if (record.pdf) {
+          const locate=row.createEl('button',{text:`返回 PDF 第 ${record.pdf.page} 页`});
+          locate.onclick=()=>{void this.plugin.revealRecord(path,record.id);};
+        } else if (!record.unlocated) {
           const locate=row.createEl('button',{text:'定位原文'});
           locate.onclick=()=>{void this.plugin.revealRecord(path,record.id);};
           const cancel=row.createEl('button',{text:'取消收藏高亮'});
@@ -757,7 +770,8 @@ export class DigestView extends ItemView {
           remove=cancel;
         }
         if (record.pendingUndo) row.createEl('p',{text:'撤销保存尚未完成，可重试。',cls:'note-digest-muted'});
-        else if (!record.active) row.createEl('p',{text:record.deletionPending?'删除尚未完成，可重试':'已取消高亮，学习笔记保留',cls:'note-digest-muted'});
+        else if (!record.active) row.createEl('p',{text:record.deletionPending?'删除尚未完成，可重试':
+          record.pdf ? '已取消收藏，学习笔记保留' : '已取消高亮，学习笔记保留',cls:'note-digest-muted'});
         const erase=row.createEl('button',{text:record.unlocated ? '删除学习卡片' : '取消高亮并删除笔记'});
         const message=row.createEl('p',{cls:'note-digest-result',attr:{role:'status','aria-live':'polite'}});
         if (record.pendingUndo) {
