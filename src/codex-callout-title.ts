@@ -56,7 +56,7 @@ export async function requestCodexCalloutTitle(input: CalloutTitleInput, options
       child.on('error', reject);
       child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error('Codex 批注标题请求失败。')));
       child.stdin.on('error', reject);
-      child.stdin.end(`${calloutTitlePrompt}\n\n${JSON.stringify(input)}`);
+      child.stdin.end(`${calloutTitlePrompt(input.mode)}\n\n${JSON.stringify(input)}`);
     });
     requestSignal.throwIfAborted();
     return validateGeneratedCalloutTitle(JSON.parse(output), input);

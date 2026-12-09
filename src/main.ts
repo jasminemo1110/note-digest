@@ -488,7 +488,7 @@ export default class NoteDigestPlugin extends Plugin {
         verifySource();
         if (source === null) throw new Error('批注目标文件已不存在。');
         insert(source);
-        const input: CalloutTitleInput = question === undefined ? {answer: note.answer} : {question, answer: note.answer};
+        const input: CalloutTitleInput = {mode, question, answer: note.answer};
         const operation = new AbortController();
         this.calloutTitleRequest = operation;
         const status = new Notice('正在生成批注标题…', 0);

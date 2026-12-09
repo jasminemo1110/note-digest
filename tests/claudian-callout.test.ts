@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { appendClaudianCalloutToWordNote, insertClaudianCallout, insertClaudianCalloutInWordNote, readClaudianCodexModel, readClaudianNote, watchClaudian } from '../src/claudian-callout';
-import { claudianTitle, resolveCalloutTitle, validateGeneratedCalloutTitle } from '../src/claudian-title';
+import { calloutTitlePrompt, claudianTitle, resolveCalloutTitle, validateGeneratedCalloutTitle, type CalloutTitleInput } from '../src/claudian-title';
 import { snapshot } from '../src/core';
 import { separateWordNoteCallouts } from '../src/word-note-callouts';
 import { parseMarkdown } from '../src/markdown-source';
@@ -143,7 +143,7 @@ test('word note cursors can place a callout after a quotation or in a gap and un
 test('titles use the vocabulary, comparison, or sentence structure in the saved chat', () => {
   const vocab = {question: '英语里面“潜力”这个名词怎么说？', answer: '“潜力”就是 **potential**，它也可以作**不可数名词**。'};
   assert.equal(claudianTitle(vocab, ''), '单词问答：potential');
-  assert.equal(claudianTitle({answer: vocab.answer}, ''), '单词笔记：potential');
+  assert.equal(claudianTitle({answer: vocab.answer}, ''), '“潜力”就是 potential，它也可以作不可数名词');
   assert.equal(claudianTitle({
     question: '“Plausible” 这个词和 “reasonable” 有什么区别？',
     answer: '**核心区别：** plausible 偏“可信”，reasonable 偏“合理”。',
@@ -154,7 +154,7 @@ test('titles use the vocabulary, comparison, or sentence structure in the saved 
   }, ''), '句子结构：consider A, not just B');
 });
 
-test('comparison titles keep complete phrases in question order in both save modes', () => {
+test('comparison Q&A titles preserve complete terms and answer-only fallback uses the reply', () => {
   const question = 'Cognitive load, cognitive burden, cognitive demand, 是不是比较类似？';
   const answer = [
     '对，三个词都跟「费脑」有关。可以这样抓住区别：**demand 是任务提出的要求，load 是这些要求占用了多少脑力，burden 则强调这份负担让人吃力。**',
@@ -180,14 +180,14 @@ test('comparison titles keep complete phrases in question order in both save mod
   const exchangeCallout = insertClaudianCallout(source, position, readClaudianNote(view, row, 'exchange')!);
   const answerCallout = insertClaudianCallout(source, position, readClaudianNote(view, row, 'answer')!);
   assert.equal(exchangeCallout.split('\n')[2], `> [!question]- ${title}`);
-  assert.equal(answerCallout.split('\n')[2], `> [!note]- ${title}`);
+  assert.equal(answerCallout.split('\n')[2], '> [!note]- 三个词都跟「费脑」有关');
   assert.ok(exchangeCallout.includes(question));
   assert.ok(!answerCallout.includes(question));
 
   messages[0].turnId = 'different';
   const answerWithoutQuestion = readClaudianNote(view, row, 'answer')!;
   assert.deepEqual(answerWithoutQuestion, {answer});
-  assert.equal(claudianTitle(answerWithoutQuestion, ''), '词义辨析：cognitive demands / cognitive load / cognitive burden');
+  assert.equal(claudianTitle(answerWithoutQuestion, ''), '三个词都跟「费脑」有关');
 });
 
 test('a comparison uses explicit phrase boundaries rather than two words in the same label', () => {
@@ -196,7 +196,7 @@ test('a comparison uses explicit phrase boundaries rather than two words in the 
     answer: '它们的区别主要在存储时间。',
   }, ''), '词义辨析：working memory vs. long-term memory');
   assert.equal(claudianTitle({answer: '**Working memory vs. long-term memory**\n\n两者的区别主要在存储时间。'}, ''),
-    '词义辨析：working memory vs. long-term memory');
+    '两者的区别主要在存储时间');
   assert.equal(claudianTitle({
     question: 'Working memory, short-term memory, and long-term memory, are they similar?',
     answer: 'They refer to different functions.',
@@ -206,28 +206,58 @@ test('a comparison uses explicit phrase boundaries rather than two words in the 
 });
 
 test('generated titles preserve clearly enumerated or quoted comparison subjects', () => {
-  const input = {question: 'Cognitive load, cognitive burden, cognitive demand, 是不是类似？', answer: '三者有区别。'};
+  const input: CalloutTitleInput = {mode: 'exchange', question: 'Cognitive load, cognitive burden, cognitive demand, 是不是类似？', answer: '三者有区别。'};
   assert.throws(() => validateGeneratedCalloutTitle({title: 'cognitive load 与 cognitive demand 的区别'}, input), /缺少/);
   assert.throws(() => validateGeneratedCalloutTitle({title: '词义辨析\n> [!note]'}, input), /格式/);
   assert.throws(() => validateGeneratedCalloutTitle({title: '中'.repeat(81)}, input), /格式/);
   assert.equal(validateGeneratedCalloutTitle({title: 'cognitive load、cognitive burden 与 cognitive demand 的区别'}, input),
     'cognitive load、cognitive burden 与 cognitive demand 的区别');
 
-  const quoted = {question: '`pros and cons` 和 “cost-benefit analysis” 有什么区别？', answer: '它们比较的内容和处理方式不同。'};
+  const quoted = {mode: 'answer', question: '`pros and cons` 和 “cost-benefit analysis” 有什么区别？', answer: '它们比较的内容和处理方式不同。'} satisfies CalloutTitleInput;
   assert.equal(claudianTitle(quoted, ''), '词义辨析：pros and cons vs. cost-benefit analysis');
   assert.throws(() => validateGeneratedCalloutTitle({title: 'pros / cons / cost-benefit analysis'}, quoted), /缺少/);
-  const generatedTitle = validateGeneratedCalloutTitle({title: 'pros and cons 与 cost-benefit analysis 的区别'}, quoted);
+  const generatedTitle = validateGeneratedCalloutTitle({title: 'pros and cons 与 cost-benefit analysis 比较的内容不同'}, quoted);
   const source = 'One paragraph.';
   const result = insertClaudianCallout(source, {path: 'Article.md', source, offset: 0}, {answer: quoted.answer, generatedTitle});
-  assert.equal(result.split('\n')[2], '> [!note]- pros and cons 与 cost\\-benefit analysis 的区别');
+  assert.equal(result.split('\n')[2], '> [!note]- pros and cons 与 cost\\-benefit analysis 比较的内容不同');
   assert.ok(!result.includes(quoted.question));
+});
+
+test('answer-only titles state the conclusion while Q&A titles can ask the question', async () => {
+  const question = 'everywhere 和 anywhere 能引导地点状语从句吗？';
+  const conclusion = 'everywhere 和 anywhere 可以接从句表示地点';
+  const answer = `对，**${conclusion}**。也可以单独作地点副词。`;
+  const input: CalloutTitleInput = {mode: 'answer', question, answer};
+  assert.match(calloutTitlePrompt('answer'), /declarative sentence that states the answer’s main conclusion/);
+  assert.match(calloutTitlePrompt('exchange'), /Condense the learner’s question/);
+  assert.equal(validateGeneratedCalloutTitle({title: question}, {...input, mode: 'exchange'}), question);
+  assert.throws(() => validateGeneratedCalloutTitle({title: question.slice(0, -1)}, input), /陈述句/);
+  const embeddedQuestion = 'what to do 表示该做什么';
+  assert.equal(validateGeneratedCalloutTitle({title: embeddedQuestion}, {mode:'answer', answer: embeddedQuestion}), embeddedQuestion);
+  const askAgain = async () => validateGeneratedCalloutTitle({title: question}, input);
+  const backup = async () => validateGeneratedCalloutTitle({title: conclusion}, input);
+  assert.deepEqual(await resolveCalloutTitle(input, askAgain, backup), {title: conclusion, provider: 'DeepSeek'});
+  assert.deepEqual(await resolveCalloutTitle(input, askAgain, askAgain), {});
+
+  const source = 'The rabbit sees a carrot everywhere it goes.';
+  const position = {path: 'Article.md', source, offset: 0};
+  const savedAnswer = insertClaudianCallout(source, position, {answer, titleQuestion: question});
+  assert.equal(savedAnswer.split('\n')[2], `> [!note]- ${conclusion}`);
+  assert.ok(!savedAnswer.includes(question));
+  const savedExchange = insertClaudianCallout(source, position, {question, answer});
+  assert.equal(savedExchange.split('\n')[2], `> [!question]- ${question}`);
+  assert.ok(savedExchange.includes(`> ${question}`));
+
+  assert.equal(claudianTitle({answer: `为什么能这样用？${conclusion}。`}, ''), conclusion);
+  assert.equal(claudianTitle({answer: '不能省略 that。这里是主语从句。'}, ''), '不能省略 that');
+  assert.equal(claudianTitle({answer: question}, question), '学习批注');
 });
 
 test('use the selected Codex model and call the DeepSeek backup only when enabled and needed', async () => {
   const selected = {getActiveTab: () => ({providerId: 'codex', ui: {modelSelector: {callbacks: {getSettings: () => ({model: 'openai-codex/gpt-6.2-sol'})}}}})};
   assert.deepEqual(readClaudianCodexModel(selected), {model: 'openai-codex/gpt-6.2-sol'});
   assert.equal(readClaudianCodexModel({getActiveTab: () => ({providerId: 'claude'})}), undefined);
-  const input = {answer: '这里用了现在分词。'};
+  const input: CalloutTitleInput = {mode: 'answer', answer: '这里用了现在分词。'};
   const requests: string[] = [];
   const deepSeek = async () => { requests.push('DeepSeek'); return '现在分词的用法'; };
   const failedCodex = async () => { requests.push('Codex'); throw new Error('命令超时'); };

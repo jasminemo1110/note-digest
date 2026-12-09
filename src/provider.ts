@@ -370,7 +370,7 @@ async function fetchJson(key: string, requestUrl: Transport, prompt: string, inp
 }
 
 export async function requestDeepSeekCalloutTitle(input: CalloutTitleInput, key: string, requestUrl: Transport): Promise<string> {
-  const value = await fetchJson(key, requestUrl, calloutTitlePrompt, input, {maxTokens: 256, timeoutMs: 8_000});
+  const value = await fetchJson(key, requestUrl, calloutTitlePrompt(input.mode), input, {maxTokens: 256, timeoutMs: 8_000});
   return validateGeneratedCalloutTitle(value, input);
 }
 
