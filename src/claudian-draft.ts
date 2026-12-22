@@ -6,9 +6,16 @@ interface ClaudianView {
   getActiveTab?(): object | null;
 }
 
-interface ClaudianPlugin {
+export interface ClaudianPlugin {
   views?: {activateView?(): Promise<void>};
-  settings?: {providerConfigs?: {codex?: {cliPath?: string; environmentVariables?: string}}};
+  providerHost?: {
+    getResolvedProviderCliPath?(provider: 'codex'): Promise<string | null>;
+    getEnvironmentVariablesForScope?(scope: 'shared' | 'provider:codex'): string;
+  };
+  settings?: {
+    sharedEnvironmentVariables?: string;
+    providerConfigs?: {codex?: {cliPath?: string; cliPathsByHost?: Record<string, string>; environmentVariables?: string}};
+  };
 }
 
 export interface ClaudianExcerpt {

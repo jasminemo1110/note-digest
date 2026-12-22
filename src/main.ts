@@ -444,7 +444,7 @@ export default class NoteDigestPlugin extends Plugin {
         : '无法读取这条答案。请确认回复已完成。');
       const titleSettings = this.collection.calloutTitles;
       const model = titleSettings.codex ? readClaudianCodexModel(view) : undefined;
-      const codex = model && {...getClaudian(this.app)?.settings?.providerConfigs?.codex, ...model};
+      const codex = model && getClaudian(this.app);
       const wordNote = !!activeFile && this.collection.isWordNote(activeFile.path);
       // The sidebar may take focus before save, so keep the last position captured in the note.
       const live = window.getSelection();
@@ -494,7 +494,7 @@ export default class NoteDigestPlugin extends Plugin {
         const status = new Notice('正在生成批注标题…', 0);
         try {
           const result = await resolveCalloutTitle(input,
-            codex ? data => requestCodexCalloutTitle(data, codex, operation.signal) : undefined,
+            codex ? data => requestCodexCalloutTitle(data, codex, model.model, operation.signal) : undefined,
             titleSettings.deepSeek ? data => {
               verifySource();
               operation.signal.throwIfAborted();

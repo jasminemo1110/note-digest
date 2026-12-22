@@ -140,7 +140,7 @@ Note Digest 可以独立使用。启用 Claudian 后，还可以把阅读中的�
 从 **0.3.53** 起，可在 Note Digest 设置中选择如何生成批注标题。新版将这两个开关归在「批注标题」组。
 
 - **用 DeepSeek API Key 生成批注标题（备选）**默认关闭。开启后，会话模型无法生成标题时，使用「AI 服务」中选定的 DeepSeek 密钥。
-- **用 Claudian 会话模型生成批注标题**默认开启。当前支持 Codex。插件调用已登录的本机 Codex，沿用这条会话选中的模型，通过独立临时会话拟标题。此流程已在 Claudian 2.3.48 验证。
+- **用 Claudian 会话模型生成批注标题**默认开启。当前支持 Codex。每次拟标题时，Note Digest 向 Claudian 查询这台设备使用的 Codex CLI，沿用它的启动路径、代理和当前会话选中的模型。更换启动脚本或代理后，无需在 Note Digest 里再设置一次。拟标题使用独立临时请求，原对话不会增加一轮。两种批注方式已在 Claudian 2.3.60 上验证。
 
 两种模型都不可用时，插件用本地规则拟标题，仍可保存批注。想通过 fork 接入其他 Claudian 提供商，可从会话识别和标题请求入手。 [会话模型识别](src/claudian-callout.ts) · [Codex 标题请求](src/codex-callout-title.ts)
 

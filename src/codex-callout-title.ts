@@ -2,34 +2,75 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rmdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import type { ClaudianPlugin } from './claudian-draft';
 import { calloutTitlePrompt, validateGeneratedCalloutTitle, type CalloutTitleInput } from './claudian-title';
-
-export interface CodexTitleOptions { model?: string; cliPath?: string; environmentVariables?: string }
 
 const proxyNames = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'WSS_PROXY'];
 
-function codexEnvironment(configured: string): NodeJS.ProcessEnv {
+// Claudian owns the device ID and PATH lookup. Never pick another device's executable.
+async function codexCommand(plugin: ClaudianPlugin, signal: AbortSignal): Promise<string> {
+  const host = plugin.providerHost;
+  if (!host?.getResolvedProviderCliPath) {
+    const legacy = plugin.settings?.providerConfigs?.codex;
+    if (legacy?.cliPath?.trim()) return legacy.cliPath.trim();
+    if (!Object.keys(legacy?.cliPathsByHost ?? {}).length) return 'codex';
+    throw new Error('无法确认当前设备的 Codex 路径。');
+  }
+  // The same deadline covers provider initialization and the title request.
+  let abort: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, {once:true});
+  });
+  try {
+    const command = await Promise.race([host.getResolvedProviderCliPath('codex'), cancelled]);
+    if (!command?.trim()) throw new Error('Claudian 未找到可用的 Codex。');
+    return command.trim();
+  } finally {
+    signal.removeEventListener('abort', abort!);
+  }
+}
+
+function codexEnvironment(plugin: ClaudianPlugin): NodeJS.ProcessEnv {
+  const host = plugin.providerHost;
+  const configured = [
+    host?.getEnvironmentVariablesForScope?.('shared') ?? plugin.settings?.sharedEnvironmentVariables,
+    host?.getEnvironmentVariablesForScope?.('provider:codex') ?? plugin.settings?.providerConfigs?.codex?.environmentVariables,
+  ].join('\n');
   const environment: NodeJS.ProcessEnv = {};
   for (const name of ['HOME', 'USERPROFILE', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'USER', 'LOGNAME',
-    'LANG', 'LC_ALL', 'CODEX_HOME', 'SSL_CERT_FILE', 'SSL_CERT_DIR', ...proxyNames]) {
+    'LANG', 'LC_ALL', 'CODEX_HOME', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
     if (process.env[name] !== undefined) environment[name] = process.env[name];
+  }
+  for (const name of proxyNames) {
+    const inherited = process.env[name] ?? process.env[name.toLowerCase()];
+    if (inherited !== undefined) environment[name] = inherited;
   }
   environment.PATH = [process.env.PATH ?? process.env.Path, join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
     .filter(Boolean).join(delimiter);
   for (const line of configured.split(/\r?\n/)) {
-    const setting = /^\s*(?:export\s+)?([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    const setting = /^\s*(?:export\s+)?([A-Za-z_]+)\s*=\s*(.*?)\s*$/.exec(line);
     if (!setting) continue;
     const [, name, value] = setting;
-    if (name === 'CODEX_HOME' || proxyNames.includes(name)) environment[name] = value.replace(/^(["'])(.*)\1$/, '$2');
+    if (name === 'CODEX_HOME' || proxyNames.includes(name.toUpperCase())) {
+      environment[name.toUpperCase()] = value.replace(/^(["'])(.*)\1$/, '$2');
+    }
+  }
+  for (const name of proxyNames) {
+    if (environment[name] !== undefined) environment[name.toLowerCase()] = environment[name];
   }
   return environment;
 }
 
-export async function requestCodexCalloutTitle(input: CalloutTitleInput, options: CodexTitleOptions, signal: AbortSignal): Promise<string> {
+export async function requestCodexCalloutTitle(input: CalloutTitleInput, plugin: ClaudianPlugin,
+    selectedModel: string | undefined, signal: AbortSignal): Promise<string> {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
   requestSignal.throwIfAborted();
+  const command = await codexCommand(plugin, requestSignal);
+  requestSignal.throwIfAborted();
+  const env = codexEnvironment(plugin);
   const directory = await mkdtemp(join(tmpdir(), 'note-digest-title-'));
-  const model = options.model?.replace(/^openai-codex\//, '');
+  const model = selectedModel?.replace(/^openai-codex\//, '');
   const args = ['exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
     '--sandbox', 'read-only', '--disable', 'hooks', '--disable', 'shell_tool',
     '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
@@ -39,9 +80,9 @@ export async function requestCodexCalloutTitle(input: CalloutTitleInput, options
 
   try {
     const output = await new Promise<string>((resolve, reject) => {
-      const child = spawn(options.cliPath?.trim() || 'codex', args, {
+      const child = spawn(command, args, {
         cwd: directory,
-        env: codexEnvironment(options.environmentVariables ?? ''),
+        env,
         signal: requestSignal,
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,
