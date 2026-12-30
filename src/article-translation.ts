@@ -92,6 +92,27 @@ interface ArticleTranslationRequest {
   regenerate?: boolean;
 }
 
+/** Look up a planned batch without requesting missing rows. Both the reader and translator
+ * trust a verified callout at its own source position ahead of an older cached translation. */
+export async function localBatchRows(sections: ReturnType<typeof articleTranslationParagraphs>[],
+  saved: ReadonlyMap<number,ParagraphTranslation>,
+  lookup: (rows: ReturnType<typeof articleTranslationParagraphs>) => Promise<ParagraphTranslation[]|undefined>) {
+  const flat = sections.flat();
+  const cached = await lookup(flat);
+  const known = new Map<number,ParagraphTranslation>();
+  if (cached) {
+    for (const row of cached) known.set(row.start,row);
+  } else if (sections.length > 1) {
+    const partial = await Promise.all(sections.map(lookup));
+    for (const rows of partial) for (const row of rows ?? []) known.set(row.start,row);
+  }
+  for (const row of flat) {
+    const prior = saved.get(row.start);
+    if (prior && row.end===prior.end && row.source===prior.source) known.set(row.start,prior);
+  }
+  return {known, cachedBatch: !!cached};
+}
+
 /** Keep each published snapshot immutable so cancellation can resume at the last confirmed batch. */
 export async function translateArticle(state: ArticleTranslation, key: string, transport: Transport,
   request: ArticleTranslationRequest): Promise<ArticleTranslation> {
@@ -124,24 +145,10 @@ export async function translateArticle(state: ArticleTranslation, key: string, t
     const end = first + count;
     if (translations.slice(first, end).every(Boolean)) continue;
     const sections = article.parts.slice(first, end).map(part => articleTranslationParagraphs(article, part));
-    const flat = sections.flat();
-    // A verified saved paragraph belongs to its source position, even if this request groups
-    // multiple sections. Never send its Chinese text, or silently overwrite its note.
-    const known = new Map<number,ParagraphTranslation>();
-    if (!pending.has(index)) {
-      const cached = await cachedArticleParagraphs(flat,cache,scope);
-      if (cached) {
-        for (const row of cached) known.set(row.start,row);
-        translations.fill(null, first, end);
-      } else if (count>1) {
-        const partial = await Promise.all(sections.map(section=>cachedArticleParagraphs(section,cache,scope)));
-        for (const rows of partial) for (const row of rows ?? []) known.set(row.start,row);
-      }
-      for (const row of flat) {
-        const prior = saved.get(row.start);
-        if (prior && row.end===prior.end && row.source===prior.source) known.set(row.start,prior);
-      }
-    }
+    const {known, cachedBatch} = pending.has(index)
+      ? {known:new Map<number,ParagraphTranslation>(), cachedBatch:false}
+      : await localBatchRows(sections,saved,rows=>cachedArticleParagraphs(rows,cache,scope));
+    if (cachedBatch) translations.fill(null, first, end);
     const fillKnown = () => sections.forEach((section,i)=>{
       if (translations[first+i]) return;
       const complete = section.map(row=>known.get(row.start));

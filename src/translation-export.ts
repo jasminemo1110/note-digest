@@ -61,6 +61,11 @@ function checkedRows(states: TranslationSource) {
 /** A request or volume can split one natural paragraph. Never merge adjacent headings or separate blocks. */
 export function getTranslationRows(states: TranslationSource): ParagraphTranslation[] {
   const {article, rows} = checkedRows(states);
+  return joinReadingParagraphs(article,rows);
+}
+
+/** Keep a visible boundary whenever an untranslated fragment would get hidden by its neighbour. */
+export function joinReadingParagraphs(article: ArticleSummary, rows: ParagraphTranslation[]): ParagraphTranslation[] {
   const blocks = article.selection && ('sidebar' in article.selection || article.selection.readOnly)
     ? parseMarkdown(article.source).children : markdownBody(article.source).children;
   const output: ParagraphTranslation[] = [];
@@ -71,7 +76,8 @@ export function getTranslationRows(states: TranslationSource): ParagraphTranslat
     const current = blocks[block];
     let last = i;
     if (current?.type === 'paragraph' && current.position!.start.offset! <= first.start) {
-      while (rows[last + 1]?.start === rows[last].end && rows[last].end < current.position!.end.offset!) last++;
+      while (rows[last + 1]?.start === rows[last].end && rows[last].end < current.position!.end.offset! &&
+             !!rows[last + 1].translation === !!first.translation) last++;
     }
     if (last === i) {
       output.push(first);
