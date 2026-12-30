@@ -1049,3 +1049,15 @@ test('article notes are folded after Digest and safely shown on explicit local o
   assert.match(details().textContent!,/Alice<img src=x>/);
   assert.equal(details().querySelector('script,img'),null);
 });
+
+test('incomplete supporting notes leave a readable summary and no empty headings in the article view',()=>{
+  const {view,document,calls}=setup();
+  const article={...planArticleSummary('Example.md','Read this.'),overview:'已完成概览',
+    sections:[{title:'标题',summary:'摘要'}], profile:{terms:[],people:[],outline:[],style:'',partial:true}};
+  view.renderArticleSummary(article.path,article,'',false,undefined,true);
+  assert.match(document.body.textContent!,/已完成概览/);
+  const details=document.querySelector('.note-digest-profile')!;
+  assert.match(details.textContent!,/已略过/);
+  assert.equal(details.querySelector('h5,ol'),null);
+  assert.equal(calls.length,0);
+});

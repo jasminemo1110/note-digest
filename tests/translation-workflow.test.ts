@@ -22,7 +22,7 @@ function workflow() {
   const excerpts: string[] = [];
   const sections: string[][] = [];
   const output: {state:ArticleTranslation; status?:string; busy?:boolean}[] = [];
-  const doc = {source, file, writes:0, onRequest:()=>{}};
+  const doc = {source, file, writes:0, onRequest:()=>{}, blankRead:false};
   const app = {workspace:{getActiveFile:()=>doc.file}, secretStorage:{getSecret:()=>'test'}};
   const obsidian = {
     Plugin: class {app=app;}, ItemView:class {}, PluginSettingTab:class {},
@@ -39,6 +39,7 @@ function workflow() {
       if (payload.sections?.[0].paragraphs || payload.groups) {
         reads.push(payload);
         doc.onRequest();
+        if (doc.blankRead) return {status:200,json:{choices:[{finish_reason:'stop',message:{content:'  '}}]}};
         return respond({overview:'文章概览',outline:['提出问题'],style:'随笔',people:[],
           terms:[{term:'First',translation:'第一',meaning:'开头',section:0}],
           sections:payload.sections?.map(({id}:{id:number})=>({id,title:'标题',summary:'摘要'}))});
@@ -344,4 +345,20 @@ test('translating a partially studied section after Digest sends only its missin
   assert.deepEqual(requests[2],['First.','Second.','Third.','Last.']);
   assert.equal(reads.length,1);
   assert.equal(doc.writes,1);
+});
+
+test('a blank pre-read stops at a manual retry and never writes to the note',async()=>{
+  const {plugin,doc,guides,reads}=workflow();
+  doc.blankRead=true;
+  await plugin.summarizeCurrentArticle();
+  assert.equal(reads.length,1);
+  const failure=guides.at(-1)!;
+  assert.equal(failure.busy,false);
+  assert.match(failure.status!,/全文通读未完成.*空白内容/);
+  assert.equal(failure.article!.profile,undefined);
+  doc.blankRead=false;
+  await plugin.retryDigest(failure.article);
+  assert.equal(reads.length,2);
+  assert.equal(guides.at(-1)!.article!.profile!.overview,'文章概览');
+  assert.equal(doc.writes,0);
 });

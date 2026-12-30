@@ -1,6 +1,6 @@
 import { assertNoBrokenTranslation, digestText } from './anchors';
 import { articleTranslationParagraphs, planArticleSummary, sectionSource, type ArticleSummary, type SectionSummary } from './article-summary';
-import { MODEL, requestJson, type Transport } from './provider';
+import { MODEL, requestProfileJson, type Transport } from './provider';
 import type { ResultCache } from './result-cache';
 
 export interface ArticleProfile {
@@ -10,6 +10,7 @@ export interface ArticleProfile {
   people: {name:string; description:string; section:number}[];
   outline: string[];
   style: string;
+  partial?: boolean;
 }
 
 interface ProfileRequest {
@@ -39,6 +40,21 @@ const readPrompt = 'Read the supplied numbered English sections together. Also r
 const combinePrompt = 'Synthesize the ordered reports from successive parts of one article into a whole-article reading guide. ' +
   'Resolve duplicate terminology, preserve distinctions, keep source section ids from the reports. Do not return the individual summaries.' + sharedRules;
 
+// The first two prompts also identify already verified 0.3.73 cache entries.
+const formatGuide = ' Output only a JSON object, without commentary or Markdown fences. ' +
+  'Use the exact keys in the example. Never copy the example content. Keep section numbers as integers without renumbering. ' +
+  'Prioritize a complete overview and all requested summaries. Use concise optional notes and empty arrays when absent. ';
+const example = {
+  overview:'作者以修桥为例，说明当地居民如何共同作出决定。', outline:['提出交通问题','比较两个方案'],
+  style:'用实例说明观点，保留作者的不确定语气。',
+  terms:[{term:'footbridge',translation:'人行桥',meaning:'供行人过河的桥',section:0}],
+  people:[{name:'Lee',description:'提出修桥方案的人',section:0}],
+};
+const exampleSection = {id:0,title:'过河的难题',summary:'居民讨论是否需要一座人行桥。'};
+const exampleGuide = formatGuide + 'Example JSON shape for an unrelated article: ';
+const groupPrompt = readPrompt + exampleGuide + JSON.stringify({...example, sections:[exampleSection]});
+const synthesisPrompt = combinePrompt + exampleGuide + JSON.stringify(example);
+
 function planProfile(article: ArticleSummary) {
   if (!article.path || article.selection || article.batch) throw new Error('请从完整的 Markdown 原文发起全文预读。');
   const plan = planArticleSummary(article.path, article.source, article.omitted);
@@ -62,60 +78,89 @@ function planProfile(article: ArticleSummary) {
   });
   if (!groups.length) throw new Error('没有可预读的正文。');
   // The cache hashes the complete reading input. File names, absolute offsets and notes are not model input.
-  const identity = ['article-profile-v1', MODEL, readPrompt, combinePrompt, sections];
-  return {sections, groups, identity};
+  const identity = ['article-profile-v2', MODEL, groupPrompt, synthesisPrompt, sections];
+  const previousIdentity = ['article-profile-v1', MODEL, readPrompt, combinePrompt, sections];
+  return {sections, groups, identity, previousIdentity};
 }
 
-function invalid(): never { throw new Error('文章资料格式或段落编号异常。'); }
-function record(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
-  return value as Record<string,unknown>;
+function record(value: unknown): Record<string,unknown> | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string,unknown>;
 }
-function field(value: unknown, limit: number) {
-  if (typeof value !== 'string' || !value.trim() || value.length > limit || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) invalid();
+
+function field(value: unknown, limit: number): string | undefined {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) return;
   return value.trim();
 }
-function list(value: unknown, limit: number): unknown[] {
-  if (!Array.isArray(value) || value.length > limit) invalid();
-  return value;
-}
-function sectionId(value: unknown) {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalid();
-  return value;
+
+function sectionId(value: unknown): number | undefined {
+  if (typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value.trim())) value = Number(value.trim());
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
 }
 
 function checkedReport(value:unknown, source:SourceSection[]): Report {
   const data = record(value);
+  if (!data) throw new Error('文章资料应为一份 JSON 对象。');
+  const overview = field(data.overview,2400);
+  if (!overview || !/\p{Script=Han}/u.test(overview)) throw new Error('未收到有效的中文概览。');
   const bodies = new Map(source.map(({id,paragraphs}) => [id,paragraphs.map(p => p.replace(/\s+/gu,' ').toLowerCase())]));
-  // An ungrounded optional suggestion must not invalidate an otherwise useful, complete article summary.
   function supported(phrase:string, id:number) {
     const needle = phrase.replace(/\s+/gu,' ').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const expression = new RegExp('(?<![\\p{L}\\p{N}])' + needle + '(?![\\p{L}\\p{N}])','u');
     return bodies.get(id)?.some(text => expression.test(text));
   }
-  const terms = list(data.terms,30).map(item => {
+
+  // Never let a malformed auxiliary row discard a complete, correctly aligned set of summaries.
+  let partial = data.partial === true;
+  function optionalRows<T>(raw:unknown, limit:number, parse:(item:unknown)=>T|undefined):T[] {
+    if (!Array.isArray(raw)) {
+      if (raw != null) partial = true;
+      return [];
+    }
+    const rows:T[] = [];
+    if (raw.length > limit) partial = true;
+    for (const item of raw.slice(0,limit)) {
+      const row = parse(item);
+      if (row === undefined) partial = true;
+      else rows.push(row);
+    }
+    return rows;
+  }
+  const terms = optionalRows(data.terms,30,item=>{
     const row = record(item);
-    return {term:field(row.term,120), translation:field(row.translation,160), meaning:field(row.meaning,300), section:sectionId(row.section)};
-  }).filter(({term,section}) => supported(term,section));
-  const people = list(data.people,20).map(item => {
+    const term = field(row?.term,120), translation = field(row?.translation,160);
+    const meaning = field(row?.meaning,300), section = sectionId(row?.section);
+    if (term && translation && meaning && section !== undefined && supported(term,section)) {
+      return {term,translation,meaning,section};
+    }
+  });
+  const people = optionalRows(data.people,20,item=>{
     const row = record(item);
-    return {name:field(row.name,120), description:field(row.description,360), section:sectionId(row.section)};
-  }).filter(({name,section}) => supported(name,section));
-  const outline = list(data.outline,16).map(step => field(step,300));
-  const overview = field(data.overview,2400);
-  if (!outline.length || !/\p{Script=Han}/u.test(overview)) invalid();
-  return {overview, terms, people, outline, style:field(data.style,600)};
+    const name = field(row?.name,120), description = field(row?.description,360), section = sectionId(row?.section);
+    if (name && description && section !== undefined && supported(name,section)) return {name,description,section};
+  });
+  const outline = optionalRows(typeof data.outline === 'string' ? [data.outline] : data.outline,16,item=>field(item,300));
+  const style = field(data.style,600) ?? '';
+  if (!outline.length || !style) partial = true;
+  return {overview, terms, people, outline, style, ...(partial && {partial:true})};
 }
 
 function checkedProfile(value:unknown, source:SourceSection[]): IndexedProfile {
-  const summaries = list(record(value).sections,source.length);
-  if (summaries.length !== source.length) invalid();
+  const report = checkedReport(value,source);
+  const summaries = record(value)?.sections;
+  if (!Array.isArray(summaries) || summaries.length !== source.length) {
+    throw new Error(`需要 ${source.length} 节摘要，收到 ${Array.isArray(summaries) ? summaries.length : 0} 节。`);
+  }
+  const expected = new Set(source.map(section=>section.id));
   const sections = summaries.map(item => {
     const row = record(item);
-    return {id:sectionId(row.id), title:field(row.title,100), summary:field(row.summary,500)};
+    const id = sectionId(row?.id);
+    if (id === undefined || !expected.delete(id)) throw new Error('分节编号缺失、重复或与原文不符。');
+    const summary = field(row?.summary,500);
+    if (!summary) throw new Error(`第 ${id+1} 节的摘要为空或格式不正确。`);
+    const title = field(row?.title,100) ?? '本节摘要';
+    return {id, title, summary};
   }).sort((a,b) => a.id - b.id);
-  if (sections.some(({id},i) => id !== source[i].id)) invalid();
-  return {...checkedReport(value,source), sections};
+  return {...report, sections};
 }
 
 function publicProfile(profile:IndexedProfile):ArticleProfile {
@@ -126,7 +171,8 @@ function publicProfile(profile:IndexedProfile):ArticleProfile {
 export async function cachedArticleProfile(article:ArticleSummary, cache:ResultCache):Promise<ArticleProfile|undefined> {
   let plan:ReturnType<typeof planProfile>;
   try { plan = planProfile(article); } catch { return; }
-  const result = await cache.read(plan.identity,value => checkedProfile(value,plan.sections));
+  const validate = (value:unknown) => checkedProfile(value,plan.sections);
+  const result = await cache.read(plan.identity,validate) ?? await cache.read(plan.previousIdentity,validate);
   return result && publicProfile(result);
 }
 
@@ -134,38 +180,59 @@ export async function prepareArticleProfile(article:ArticleSummary, key:string, 
   options:ProfileRequest):Promise<ArticleProfile> {
   const {cache,checkCurrent,onProgress} = options;
   await checkCurrent();
-  const {sections,groups,identity} = planProfile(article);
+  const {sections,groups,identity,previousIdentity} = planProfile(article);
   const total = groups.length + Number(groups.length > 1);
-  const result = await cache.run(identity, value => checkedProfile(value,sections), async () => {
+  const validateAll = (value:unknown) => checkedProfile(value,sections);
+  const result = await cache.run(identity, validateAll, async () => {
+    const previous = !options.regenerate && await cache.read(previousIdentity,validateAll);
+    if (previous) return previous;
     const summaries = new Map<number,SectionSummary & {id:number}>();
     const reports:Report[] = [];
+    let partialNotes = false;
     const scope = groups.length > 1 ? await digestText(JSON.stringify(identity)) : undefined;
+    const previousScope = scope && !options.regenerate ? await digestText(JSON.stringify(previousIdentity)) : undefined;
+    async function readOnce<T>(stage:string, prompt:string, input:object, validate:(value:unknown)=>T) {
+      await checkCurrent();
+      try {
+        return validate(await requestProfileJson(key,transport,prompt,input));
+      } catch (error) {
+        await checkCurrent();
+        const detail = error instanceof Error ? error.message : '未能生成摘要。';
+        throw new Error(stage + '未完成。' + detail);
+      }
+    }
     for (const [index,group] of groups.entries()) {
       const validate = (value:unknown) => checkedProfile(value,group);
       const read = async () => {
-        // Cache lookup is asynchronous. Check the current note again before each actual network call.
-        await checkCurrent();
-        const profile = await requestJson(key,transport,readPrompt,{sections:group},validate);
+        const previous = previousScope && await cache.read([previousScope,group[0].id,group.length],validate);
+        if (previous) return previous;
+        const ids = group.map(row=>row.id);
+        const stage = groups.length > 1 ? `第 ${index+1}/${groups.length} 组通读` : '全文通读';
+        const prompt = groupPrompt + ` Return exactly ${group.length} section summaries with these ids: ${JSON.stringify(ids)}.`;
+        const profile = await readOnce(stage,prompt,{sections:group},validate);
         await checkCurrent();
         return profile;
       };
-      // Only grouped articles need resumable intermediate results. Never reuse a group from a different article.
       const profile = scope ? await cache.run([scope,group[0].id,group.length],validate,read,options) : await read();
       await checkCurrent();
-      const {sections:rows,...report} = profile;
+      const {sections:rows,partial,...report} = profile;
       for (const row of rows) summaries.set(row.id,row);
       reports.push(report);
       if (groups.length > 1) onProgress?.(index+1,total);
+      if (partial) partialNotes = true;
     }
     let report = reports[0];
     if (groups.length > 1) {
-      await checkCurrent();
-      report = await requestJson(key,transport,combinePrompt,{groups:reports},value => checkedReport(value,sections));
+      report = await readOnce('全文综合',synthesisPrompt,{groups:reports},value=>checkedReport(value,sections));
       await checkCurrent();
     }
-    const rows = sections.map(({id,paragraphs}) => paragraphs.length ? summaries.get(id) ?? invalid() :
-      {id,title:'无正文',summary:'本节没有可供预读的文字。'});
-    return {...report,sections:rows};
+    const rows = sections.map(({id,paragraphs}) => {
+      if (!paragraphs.length) return {id,title:'无正文',summary:'本节没有可供预读的文字。'};
+      const row = summaries.get(id);
+      if (!row) throw new Error(`第 ${id+1} 节缺少摘要。`);
+      return row;
+    });
+    return {...report,...(partialNotes && {partial:true}),sections:rows};
   },options);
   await checkCurrent();
   onProgress?.(total,total);

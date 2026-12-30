@@ -617,9 +617,14 @@ export class DigestView extends ItemView {
     const box=el.createEl('details',{cls:'note-digest-profile'});
     box.open=expanded;
     box.createEl('summary',{text:`文章资料 · ${profile.terms.length} 个术语 · ${profile.people.length} 个人物或机构`});
-    box.createEl('h5',{text:'论证与结构'});
-    const outline=box.createEl('ol');
-    for (const step of profile.outline) outline.createEl('li',{text:step});
+    if (profile.partial) {
+      box.createEl('p',{cls:'note-digest-muted',text:'已保留概览和分节摘要。未提供或无法核对的补充资料已略过。'});
+    }
+    if (profile.outline.length) {
+      box.createEl('h5',{text:'论证与结构'});
+      const outline=box.createEl('ol');
+      for (const step of profile.outline) outline.createEl('li',{text:step});
+    }
     if (profile.terms.length) {
       box.createEl('h5',{text:'本文术语与建议译法'});
       for (const item of profile.terms) {
@@ -639,8 +644,10 @@ export class DigestView extends ItemView {
         row.createEl('small',{text:`第 ${item.section+1} 节`,cls:'note-digest-muted'});
       }
     }
-    box.createEl('h5',{text:'文风与翻译建议'});
-    box.createEl('p',{text:profile.style});
+    if (profile.style) {
+      box.createEl('h5',{text:'文风与翻译建议'});
+      box.createEl('p',{text:profile.style});
+    }
   }
   renderArticleSummary(path: string, article?: ArticleSummary, status = '', running = false, requestedSelection?: DigestSelection,
       expandProfile = false): void {

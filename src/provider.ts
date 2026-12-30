@@ -340,8 +340,10 @@ export async function translatePdfPage(source: PdfPageSource, key: string, trans
   }
 }
 
-async function fetchJson(key: string, requestUrl: Transport, prompt: string, input: object,
-    {maxTokens = 8192, timeoutMs = 60_000}: {maxTokens?: number; timeoutMs?: number} = {}): Promise<unknown> {
+interface ResponseLimits { maxTokens?: number; timeoutMs?: number }
+
+async function fetchContent(key: string, requestUrl: Transport, prompt: string, input: object,
+    {maxTokens = 8192, timeoutMs = 60_000}: ResponseLimits = {}): Promise<string> {
   if (!key.trim()) throw new Error('请先在 Note Digest 设置中选择 DeepSeek 密钥。');
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -360,13 +362,28 @@ async function fetchJson(key: string, requestUrl: Transport, prompt: string, inp
     const data = response.json;
     const choice = data?.choices?.[0];
     if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string' || choice.message.content.length > 50000) throw new Error('AI 结果不完整，请重试。');
-    try { return JSON.parse(choice.message.content); }
-    catch { throw new ResultFormatError(); }
+    return choice.message.content;
   } catch (error) {
     // Never surface transport bodies, headers or URLs in errors.
     if (error instanceof Error && /^(请求超时|密钥无效|请求过于|AI 服务|AI 结果|AI 返回)/.test(error.message)) throw error;
     throw new Error('网络请求失败，请检查网络后重试。');
   } finally { if (timeout) clearTimeout(timeout); }
+}
+
+async function fetchJson(key: string, requestUrl: Transport, prompt: string, input: object, limits?: ResponseLimits): Promise<unknown> {
+  const content = await fetchContent(key, requestUrl, prompt, input, limits);
+  try { return JSON.parse(content); }
+  catch { throw new ResultFormatError(); }
+}
+
+/** A single user-initiated read. Only remove a complete outer JSON code fence. */
+export async function requestProfileJson(key: string, transport: Transport, prompt: string, input: object): Promise<unknown> {
+  const content = (await fetchContent(key, transport, prompt, input, {timeoutMs:120_000})).trim();
+  const wrapped = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(content);
+  const json = (wrapped?.[1] ?? content).trim();
+  if (!json) throw new Error('DeepSeek 返回了空白内容。');
+  try { return JSON.parse(json); }
+  catch { throw new Error('DeepSeek 返回的 JSON 无法解析。'); }
 }
 
 export async function requestDeepSeekCalloutTitle(input: CalloutTitleInput, key: string, requestUrl: Transport): Promise<string> {
