@@ -27,7 +27,10 @@ function setup() {
   class ItemView {contentEl=document.createElement('div');app=app;constructor(){document.body.append(this.contentEl);}}
   const module={exports:{} as any};
   new Function('require','module','exports',bundled.outputFiles[0].text)(()=>({ItemView}),module,module.exports);
-  const plugin={translationLibrary:new TranslationLibrary(),collection:{recordsFor:()=>[],notePathFor:()=>undefined,matchingWords:async():Promise<any[]>=>[],updateExplanation:async(...args:any[])=>{calls.push(["update",...args]);return "已更新单词卡";}},run:async(...args:any[])=>calls.push(['run',...args]),collect:async(...args:any[])=>{calls.push(['collect',...args]);return {text:'已保存',duplicate:false};},removeNotes:async(...args:any[])=>{calls.push(['removeNotes',...args]);return '已删除';},insert:async(...args:any[])=>calls.push(['insert',...args]),
+  const plugin={currentSourceFile:()=>app.workspace.getActiveFile(),readingNoteLabel:(_path:string)=>'新建阅读笔记',
+    openCurrentReader:async()=>calls.push(['openCurrentReader']),
+    toggleReadingNotes:async(...args:any[])=>calls.push(['notes',...args]),
+    translationLibrary:new TranslationLibrary(),collection:{recordsFor:()=>[],notePathFor:()=>undefined,matchingWords:async():Promise<any[]>=>[],updateExplanation:async(...args:any[])=>{calls.push(["update",...args]);return "已更新单词卡";}},run:async(...args:any[])=>calls.push(['run',...args]),collect:async(...args:any[])=>{calls.push(['collect',...args]);return {text:'已保存',duplicate:false};},removeNotes:async(...args:any[])=>{calls.push(['removeNotes',...args]);return '已删除';},insert:async(...args:any[])=>calls.push(['insert',...args]),
     openArticleProfile:()=>calls.push(['profile']),
     summarizeCurrentArticle:(...args:any[])=>calls.push(['summarize',...args]),
     summarizeSelection:(...args:any[])=>calls.push(['summarizeSelection',...args]),
@@ -545,7 +548,7 @@ test('switching reading tools preserves the live selection and the result withou
   const labels = () => visible().map(button => button.textContent);
   const tool = (label: string) => visible().find(button => button.textContent === label)!;
   const study = ['英语学习', '文章阅读', '翻译', '语境解释', 'Digest 选中段落'];
-  const article = ['英语学习', '文章阅读', 'Digest 全文', '翻译全文', '文章资料'];
+  const article = ['英语学习', '文章阅读', '阅读本文', 'Digest 全文', '翻译全文', '文章资料'];
   view.render();
   assert.deepEqual(labels(), study);
   assert.equal(tool('英语学习').getAttribute('aria-pressed'), 'true');
@@ -1271,4 +1274,26 @@ test('a failed material write leaves its original pane with enabled controls and
   assert.ok(!button('加入原文').disabled && !button('查看已存术语表'));
   button('其他资料').click();
   assert.equal(active(),'其他资料');
+});
+
+test('read article leads article tools, the note button tracks the source and changing tabs never creates a file',async()=>{
+  const {view,document,calls,plugin}=setup();
+  const file={path:'Essay.md',extension:'md'};
+  view.app.workspace.getActiveFile=()=>file;
+  view.render();
+  const visible=()=>[...document.querySelectorAll<HTMLButtonElement>('.note-digest-toolbar button:not([hidden])')];
+  const click=async(label:string)=>visible().find(b=>b.textContent===label)!.onclick!(new (domEvent(document))('click') as any);
+  await click('文章阅读');
+  assert.deepEqual(visible().map(b=>b.textContent),['英语学习','文章阅读','阅读本文','新建阅读笔记','Digest 全文','翻译全文','文章资料']);
+  assert.deepEqual(calls,[]);
+  await click('阅读本文');
+  assert.deepEqual(calls,[['openCurrentReader']]);
+  await click('新建阅读笔记');
+  assert.deepEqual(calls.at(-1),['notes','Essay.md','新建阅读笔记']);
+  plugin.readingNoteLabel=()=> '收起阅读笔记';
+  view.updatePdfPageAction(false);
+  await click('收起阅读笔记');
+  assert.deepEqual(calls.at(-1),['notes','Essay.md','收起阅读笔记']);
+  await click('英语学习');
+  assert.ok(!visible().some(b=>b.textContent?.includes('阅读笔记')||b.textContent==='阅读本文'));
 });

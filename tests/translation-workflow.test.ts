@@ -10,7 +10,8 @@ import {articleTranslationFinished, planArticleTranslation, type ArticleTranslat
 import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
 import {planArticleSummary, overviewInsertion, readerSourceShift, type ArticleSummary} from '../src/article-summary';
 
-const bundled = await build({entryPoints:['src/main.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
+const bundled = await build({stdin:{contents:"export {default} from './src/main';export {TranslationReader} from './src/translation-reader'",
+  resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
 const require = createRequire(import.meta.url);
 const source = '# First\n\nRead this.\n\n# Second\n\nThen this.';
 const path = 'a.md';
@@ -69,7 +70,7 @@ function workflow() {
     renderSectionTranslation:(_:unknown,_index:number,_scroll:number,rows:{translation:string}[])=>
       sections.push(rows.map(row=>row.translation)),
     renderArticleTranslation:(state:ArticleTranslation,status?:string,busy?:boolean)=>output.push({state,status,busy})});
-  return {plugin,doc,requests,notices,output,guides,plans,reads,excerpts,sections,MarkdownView:obsidian.MarkdownView};
+  return {plugin,doc,requests,notices,output,guides,plans,reads,excerpts,sections,MarkdownView:obsidian.MarkdownView,Reader:mod.exports.TranslationReader};
 }
 
 test('full and long-selection toolbar actions call translation directly without a summary or a write', async () => {
@@ -556,4 +557,182 @@ test('a modified saved page and unrelated notes survive a later insert and a las
   await assert.rejects(plugin.saveOverview(latest,'summary'),/再次变化/);
   assert.equal(doc.source,latest.source+' final');
   assert.equal(reads.length,1);
+});
+
+function readingSession() {
+  const base=workflow();
+  const {doc,plugin,Reader,MarkdownView}=base;
+  const presentations:import('../src/article-reader').ArticleReading[]=[];
+  const original={view:Object.assign(new MarkdownView(),{file:doc.file,containerEl:{}})};
+  const noteFile={path:'a - 阅读笔记.md',extension:'md'};
+  const note={view:Object.assign(new MarkdownView(),{file:noteFile,containerEl:{}})};
+  const noteCalls:unknown[][]=[];
+  const workspace=plugin.app.workspace;
+  const reader=Object.assign(Object.create(Reader.prototype),{
+    containerEl:{},refreshNotes:()=>{},
+    presentArticle(reading:import('../src/article-reader').ArticleReading){
+      Object.assign(this,{displayed:reading.article,target:reading.complete});
+      presentations.push(reading);
+    },
+  });
+  const tab={view:reader,setViewState:async()=>{connected=true;}};
+  let connected=false;
+  const sources:string[]=[];
+  const secrets:string[]=[];
+  plugin.app.vault={getFileByPath:(name:string)=>name===path?doc.file:name===noteFile.path?noteFile:null};
+  plugin.app.secretStorage.getSecret=(key:string)=>{secrets.push(key);return 'test';};
+  plugin.storage.read=async(name:string)=>{
+    sources.push(name);
+    if (name===noteFile.path) return 'Private reading notes';
+    assert.equal(name,path);
+    return doc.source;
+  };
+  plugin.readingNotes={
+    isNote:(name:string)=>name===noteFile.path,sourceFor:(name:string)=>name===noteFile.path?path:undefined,
+    toggle:async (...args:unknown[])=>noteCalls.push(args),
+  };
+  Object.assign(workspace,{
+    activeLeaf:original,
+    getMostRecentLeaf:()=>workspace.activeLeaf,
+    getActiveFile:()=>workspace.activeLeaf===original?doc.file:noteFile,
+    getLeavesOfType:(type:string)=>type==='markdown'?[original,note]:type==='note-digest-reader'&&connected?[tab]:[],
+    getLeaf:()=>{assert.ok(!connected,'the same whole-article tab must be reused');return tab;},
+    setActiveLeaf:(item:unknown)=>{workspace.activeLeaf=item;},
+    revealLeaf:async(item:unknown)=>{workspace.activeLeaf=item;},
+  });
+  return {...base,workspace,presentations,reader,original,tab,note,noteFile,noteCalls,sources,secrets};
+}
+
+test('open an untranslated article locally, then translate directly in place without a pre-read, note or file write',async()=>{
+  const {plugin,reader,requests,reads,doc,notices,presentations,workspace,tab,noteCalls,secrets,sources}=readingSession();
+  await plugin.openCurrentReader();
+  assert.deepEqual(notices,[]);
+  assert.equal(workspace.activeLeaf,tab);
+  assert.deepEqual(presentations[0].rows.map(r=>r.source),['First','Read this.','Second','Then this.']);
+  assert.ok(presentations[0].rows.every(r=>!r.translation));
+  await plugin.runReaderAction(reader,'profile');
+  assert.match(notices.pop()!,/本机还没有/);
+  assert.deepEqual([reads,requests,noteCalls,secrets],[[],[],[],[]]);
+  await plugin.runReaderAction(reader,'translate');
+  assert.equal(reads.length,0);
+  assert.deepEqual(requests,[['First','Read this.'],['Second','Then this.']]);
+  assert.ok(presentations.at(-1)!.complete);
+  assert.equal(workspace.activeLeaf,tab);
+  await plugin.openCurrentReader();
+  assert.equal(presentations.length,3);
+  assert.ok(presentations.at(-1)!.rows.every(row=>row.translation));
+  assert.equal(requests.length,2);
+  assert.equal(doc.writes,0);
+  assert.ok(sources.every(name=>name===path));
+  assert.deepEqual(notices,[]);
+});
+
+test('digest, cached profile and a single translated section belong to the reader even when the right note takes focus',async()=>{
+  const {plugin,reader,workspace,note,tab,doc,requests,reads,guides,presentations,notices,noteCalls,sources}=readingSession();
+  await plugin.openCurrentReader();
+  await plugin.runReaderAction(reader,'notes','新建阅读笔记');
+  assert.deepEqual(noteCalls,[[path,tab,'新建阅读笔记']]);
+  assert.equal(reads.length,0);
+  doc.onRequest=()=>{workspace.activeLeaf=note;plugin.stopIfSourceChanged();};
+  await plugin.runReaderAction(reader,'digest');
+  assert.equal(reads.length,1);
+  assert.equal(requests.length,0);
+  assert.equal(guides.at(-1)!.article?.overview,'文章概览');
+  assert.equal(plugin.currentSourceFile(),doc.file);
+  await plugin.runReaderAction(reader,'profile');
+  assert.equal(guides.at(-1)!.expanded,true);
+  await plugin.translateSection(guides.at(-1)!.article,1,0);
+  assert.deepEqual(requests,[['Second','Then this.']]);
+  assert.deepEqual(presentations.at(-1)!.rows.map(r=>!!r.translation),[false,false,true,true]);
+  assert.equal(presentations.at(-1)!.complete,undefined);
+  assert.equal(reads.length,1);
+  assert.ok(sources.every(name=>name===path));
+  assert.deepEqual(notices,[]);
+  assert.equal(doc.writes,0);
+});
+
+test('a changed article, closed page or personal note cannot silently become the source of a reader action',async()=>{
+  const {plugin,reader,workspace,note,noteCalls,doc,presentations,requests,reads,notices,secrets}=readingSession();
+  await plugin.openCurrentReader();
+  doc.source+=' A new argument.';
+  for(const action of ['digest','translate','notes']) await plugin.runReaderAction(reader,action);
+  assert.match(notices.at(-1)!,/修改/);
+  doc.source=source;
+  workspace.getLeavesOfType=()=>[];
+  await plugin.runReaderAction(reader,'translate');
+  workspace.activeLeaf=note;
+  await plugin.translateCurrentArticle();
+  await plugin.summarizeCurrentArticle();
+  assert.equal(plugin.currentSourceFile(),null);
+  assert.deepEqual([requests,reads,noteCalls,secrets],[[],[],[],[]]);
+  assert.equal(presentations.length,1);
+  assert.equal(doc.writes,0);
+});
+
+test('a reading note marker still blocks article requests after the association index is lost',async()=>{
+  const {plugin,doc,secrets,requests,reads,notices,presentations,guides}=readingSession();
+  doc.source='<!-- note-digest:reading-note:v1 invalid -->\n\nMy own thoughts.';
+  await plugin.openCurrentReader();
+  await plugin.summarizeCurrentArticle();
+  await plugin.translateCurrentArticle();
+  assert.deepEqual([requests,reads,secrets,presentations],[[],[],[],[]]);
+  assert.equal(notices.length,2);
+  assert.match(guides.at(-1)?.status ?? '',/阅读笔记/);
+  assert.ok(notices.every(text=>text.includes('阅读笔记')));
+  assert.equal(doc.writes,0);
+});
+
+test('choosing a later volume from the reader fills its own rows without changing the full reading scope',async()=>{
+  const {plugin,reader,doc,reads,requests,presentations,notices,tab,workspace}=readingSession();
+  doc.source=Array.from({length:6},(_,i)=>'# Chapter '+i+'\n\n'+('word '.repeat(920).trim())).join('\n\n');
+  const panel=await plugin.openPanel();
+  let choice:import('../src/article-translation').TranslationPlan|undefined;
+  panel.renderTranslationPlan=(plan:import('../src/article-translation').TranslationPlan)=>{choice=plan;};
+  plugin.openPanel=async()=>panel;
+  await plugin.openCurrentReader();
+  await plugin.runReaderAction(reader,'translate');
+  assert.equal(choice?.volumes.length,2);
+  assert.deepEqual([requests,reads],[[],[]]);
+  await plugin.translateVolume(choice,1);
+  const partial=presentations.at(-1)!;
+  assert.equal(partial.complete,undefined);
+  assert.equal(partial.rows[0].translation,'');
+  assert.ok(partial.rows.at(-1)!.translation);
+  assert.ok(reader.wholeArticle);
+  await plugin.translateVolume(choice,0);
+  assert.ok(Array.isArray(presentations.at(-1)!.complete));
+  assert.ok(presentations.at(-1)!.rows.every(row=>row.translation));
+  assert.equal(workspace.activeLeaf,tab);
+  assert.equal(doc.writes,0);
+  assert.equal(reads.length,0);
+  assert.deepEqual(notices,[]);
+});
+
+test('switching away to a different article during translation stops later batches and never redirects notes',async()=>{
+  const {plugin,reader,workspace,doc,requests,noteCalls,MarkdownView,presentations}=readingSession();
+  await plugin.openCurrentReader();
+  doc.onRequest=()=>{
+    workspace.activeLeaf={view:Object.assign(new MarkdownView(),{file:{path:'Other.md',extension:'md'}})};
+    plugin.stopIfSourceChanged();
+  };
+  await plugin.runReaderAction(reader,'translate');
+  assert.equal(requests.length,1);
+  assert.equal(presentations.at(-1)?.complete,undefined);
+  await plugin.toggleReadingNotes(path,'新建阅读笔记');
+  assert.deepEqual(noteCalls,[]);
+  assert.equal(doc.writes,0);
+});
+
+test('returning to a reader with a newly inserted overview still permits looking up local material',async()=>{
+  const {plugin,reader,reads,guides,notices,doc}=readingSession();
+  await plugin.openCurrentReader();
+  await plugin.runReaderAction(reader,'digest');
+  await plugin.saveOverview(guides.at(-1)!.article,'terms');
+  assert.notEqual(reader.article.source,doc.source);
+  await plugin.runReaderAction(reader,'profile');
+  assert.equal(guides.at(-1)!.expanded,true);
+  assert.equal(guides.at(-1)!.article?.source,doc.source);
+  assert.equal(reads.length,1);
+  assert.equal(doc.writes,1);
+  assert.deepEqual(notices,[]);
 });

@@ -140,7 +140,7 @@ export class DigestView extends ItemView {
     if (this.modeChoice?.version !== this.plugin.actionVersion) this.modeChoice = undefined;
     let articleMode = this.modeChoice?.article ?? resultIsArticle;
     const home = this.contentEl.createDiv({cls:'note-digest-mode-home'});
-    const originalPath = this.app.workspace.getActiveFile()?.path ?? this.currentResult?.source?.path;
+    const originalPath = this.plugin.currentSourceFile()?.path ?? this.currentResult?.source?.path;
     let homePath: string | undefined;
     let lastShowArticle: boolean | undefined;
     for (const button of [study, article]) {
@@ -154,16 +154,31 @@ export class DigestView extends ItemView {
         this.updatePdfPageAction(false);
         const previous = this.lastArticle;
         if (articleMode && !resultIsArticle && previous?.page.source &&
-            previous.page.source.path === this.app.workspace.getActiveFile()?.path) {
+            previous.page.source.path === this.plugin.currentSourceFile()?.path) {
           const valid = await this.plugin.restoreResultFromHistory(previous.page.source);
           if (valid === false) this.lastArticle = undefined;
           if (!valid || !button.isConnected || !articleMode ||
-              previous.page.source.path !== this.app.workspace.getActiveFile()?.path) return;
+              previous.page.source.path !== this.plugin.currentSourceFile()?.path) return;
           previous.page.restore();
           this.contentEl.scrollTop = previous.scroll;
         }
       };
     }
+    const entry = actions.createDiv({cls:'note-digest-reader-entry'});
+    const read = entry.createEl('button',{text:'阅读本文',cls:'mod-cta',attr:{title:'先读原文，自动显示已有译文。不调用 AI。'}});
+    read.onclick = async () => {
+      if (read.disabled || read.hidden) return;
+      read.disabled = true;
+      try { await this.plugin.openCurrentReader(); } finally { read.disabled = false; }
+    };
+    const notes = entry.createEl('button',{attr:{title:'在右侧编辑单独的 Markdown 阅读笔记'}});
+    let noteSource: string | undefined;
+    notes.onclick = async () => {
+      if (notes.disabled || notes.hidden || !noteSource) return;
+      notes.disabled = true;
+      try { await this.plugin.toggleReadingNotes(noteSource,notes.textContent ?? ''); }
+      finally { notes.disabled = false; }
+    };
     this.renderResultNavigation(actions);
     const choices = [
       ['翻译', 'translate', 'study', () => this.plugin.runSelectionAction('translate', this.selectionView)],
@@ -190,7 +205,7 @@ export class DigestView extends ItemView {
     const hint = el.createEl('p', {cls:'note-digest-muted note-digest-mode-hint'});
     const studyHint = !mode ? '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。' :
       mode === 'idle' ? '已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。' : '';
-    const articleHint = '「Digest 全文」通读正文并整理摘要、术语等。「文章资料」打开本机术语表和其他资料。';
+    const articleHint = '直接阅读或翻译，无需先点「Digest 全文」。阅读本文和查看文章资料只用本机结果。';
     this.syncToolbar = activePdf => {
       const showArticle = articleMode && !activePdf;
       modes.hidden = study.hidden = article.hidden = activePdf;
@@ -202,7 +217,12 @@ export class DigestView extends ItemView {
       }
       page.hidden = !activePdf;
       folds.hidden = !showArticle;
-      const path = this.app.workspace.getActiveFile()?.path ?? originalPath;
+      const file = this.plugin.currentSourceFile();
+      const path = file?.path ?? originalPath;
+      noteSource = file?.extension === 'md' ? file.path : undefined;
+      entry.hidden = read.hidden = !showArticle;
+      notes.hidden = !showArticle || !noteSource;
+      if (!notes.hidden && noteSource) notes.textContent = this.plugin.readingNoteLabel(noteSource);
       const otherFile = !!path && !!originalPath && originalPath !== path;
       const showResult = showArticle === resultIsArticle && !otherFile;
       const history = actions.querySelector<HTMLElement>('.note-digest-history');
@@ -221,7 +241,7 @@ export class DigestView extends ItemView {
       lastShowArticle = showArticle;
       homePath = path;
     };
-    const extension = this.app.workspace.getActiveFile()?.extension?.toLowerCase();
+    const extension = this.plugin.currentSourceFile()?.extension?.toLowerCase();
     this.updatePdfPageAction(extension ? extension === 'pdf' : pdf);
   }
   updatePdfPageAction(active: boolean): void {
@@ -269,7 +289,7 @@ export class DigestView extends ItemView {
       };
     }
     const pdf = selection && 'pdf' in selection ? selection : undefined;
-    const active = this.app.workspace.getActiveFile();
+    const active = this.plugin.currentSourceFile();
     this.renderToolbar(el, selection ? mode : undefined, !!pdf || (!selection && active?.extension?.toLowerCase() === 'pdf'));
     if (!selection) {
       if (active) this.renderCollection(active.path); return;

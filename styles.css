@@ -30,6 +30,8 @@
 .note-digest-collection { margin-top: 20px; }
 .note-digest-saved-translation { color: var(--text-muted); white-space: pre-wrap; margin-top: 0; }
 .note-digest-toolbar { position: sticky; top: 0; z-index: 1; background: var(--background-primary); padding: 8px 0; }
+.note-digest-reader-entry:not([hidden]) { display: flex; gap: 8px; flex: 1 0 100%; flex-wrap: wrap; }
+.note-digest-reader-entry button { flex: 1 1 auto; }
 .note-digest-history { display: inline-flex; gap: 4px; }
 .note-digest-toolbar > button[aria-pressed="true"] { color: var(--text-on-accent); background: var(--interactive-accent); }
 .note-digest-toolbar [hidden], .note-digest-mode-hint[hidden], .note-digest-fold-actions[hidden],
@@ -94,13 +96,25 @@
   display: flex; flex-direction: column; padding: 0; overflow: hidden;
   background: var(--background-primary); color: var(--text-normal);
 }
-.note-digest-reader-bar, .note-digest-reader-tools, .note-digest-reader-modes {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-}
 .note-digest-reader-bar {
-  justify-content: space-between; gap: 10px; padding: 12px 18px;
+  padding: 10px clamp(10px, 3%, 26px); max-height: 45%; overflow-y: auto;
   border-bottom: 1px solid var(--background-modifier-border);
 }
+.note-digest-reader-tools, .note-digest-reader-layout, .note-digest-reader-export, .note-digest-reader-modes {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+}
+.note-digest-reader-tools:not(:empty) + .note-digest-reader-layout { margin-top: 6px; }
+.note-digest-reader-layout { justify-content: space-between; }
+.note-digest-reader-bar button { padding-inline: 0.6em; font-size: var(--font-ui-small); }
+.note-digest-reader-bar .note-digest-reader-back { margin-inline-start: auto; }
+.note-digest-reader-tools .note-digest-reader-notes { color: var(--text-accent); }
+.note-digest-reader-tools button, .note-digest-reader-export button {
+  border: none; background: transparent; box-shadow: none;
+}
+.note-digest-reader-tools button:hover, .note-digest-reader-export button:hover {
+  background: var(--background-modifier-hover);
+}
+.note-digest-reader-export button, .note-digest-reader-tools .note-digest-reader-back { color: var(--text-muted); }
 .note-digest-reader-modes { padding: 3px; border-radius: var(--radius-m); background: var(--background-secondary); }
 .note-digest-reader-modes button:not(.mod-cta) {
   color: var(--text-muted); box-shadow: none; background: transparent; border: none;
@@ -120,10 +134,15 @@
 }
 .note-digest-reader-body h2 { font-size: 1.4em; line-height: 1.35; margin: 0.25em 0; }
 .note-digest-reader-meta { font: var(--font-ui-small) var(--font-interface); margin-bottom: 1.5rem; color: var(--text-muted); }
+.note-digest-reader-hint, .note-digest-reader-missing {
+  color: var(--text-muted); font: var(--font-ui-small)/1.6 var(--font-interface);
+}
+.note-digest-reader-hint { margin: -0.9rem 0 1rem; }
+.note-digest-reader-missing { align-self: start; user-select: none; }
 .note-digest-reader-pair { display: grid; gap: 0.6em; padding-block: 1.1em; }
 .note-digest-reader-pair + .note-digest-reader-pair { border-top: 1px solid var(--background-modifier-border); }
 .note-digest-reader-pair > p { min-width: 0; margin: 0; white-space: pre-wrap; user-select: text; }
-.note-digest-reader-original[hidden] { display: none; }
+.note-digest-reader-pair [hidden] { display: none; }
 .note-digest-reader-translation { line-height: 1.85; }
 .note-digest-reader[data-mode="columns"] .note-digest-reader-body { max-width: 82rem; }
 .note-digest-reader[data-mode="columns"] .note-digest-reader-pair {
@@ -132,7 +151,8 @@
 .note-digest-reader[data-mode="stacked"] .note-digest-reader-translation {
   border-inline-start: 2px solid var(--background-modifier-border); padding-inline-start: 1em;
 }
-.note-digest-reader[data-mode="chinese"] .note-digest-reader-pair { border: none; padding-block: 0.6em; }
+.note-digest-reader[data-mode="chinese"] .note-digest-reader-pair,
+.note-digest-reader[data-mode="original"] .note-digest-reader-pair { border: none; padding-block: 0.6em; }
 
 .note-digest-profile-tabs {
   display: flex; align-items: stretch; flex-wrap: wrap; gap: 0 4px;

@@ -1,7 +1,7 @@
 import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
 import { cachedArticleOverview, digest, requestDeepSeekCalloutTitle, summarizeArticle, translateParagraphs, translatePdfPage } from './provider';
-import { articleFileSource, articleFinished, overviewInsertion, planSelectedSummary, readerSourceShift, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
+import { articleFileSource, articleFinished, overviewInsertion, planArticleSummary, planSelectedSummary, readerSourceShift, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
 import { DigestView, VIEW_TYPE } from './view';
@@ -23,6 +23,8 @@ import { articleForReading, rememberArticleInline, restoreOverview } from './art
 import { reviewArticleScope } from './article-scope-dialog';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
+import { readArticleLocally, type ArticleReading } from './article-reader';
+import { ReadingNotes, isReadingNoteText } from './reading-notes';
 import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
 import { TranslationLibrary } from './translation-library';
 import { createTranslationNote, getTranslationRows, translationExport, type TranslationSource } from './translation-export';
@@ -44,6 +46,9 @@ export default class NoteDigestPlugin extends Plugin {
   resultCache!: ResultCache;
   get secretName(): string { return this.collection.secretName; }
   private generation = 0;
+  private readingNotes!: ReadingNotes;
+  private readerOpenVersion = 0;
+  private readonly readerRefresh = new WeakMap<TranslationReader, number>();
   get actionVersion(): number { return this.generation; }
   private readonly exporting = new Set<string>();
   readonly translationLibrary = new TranslationLibrary();
@@ -70,6 +75,7 @@ export default class NoteDigestPlugin extends Plugin {
       save: (key, value) => this.app.saveLocalStorage(key, value),
     });
     const data = await this.loadData();
+    this.readingNotes = new ReadingNotes(this.app);
     this.storage = vaultStorage(this.app, value => this.saveData(value));
     this.collection = new CollectionStore(loadCollection(data), this.storage);
     this.registerView(VIEW_TYPE, leaf => new DigestView(leaf, this));
@@ -78,8 +84,14 @@ export default class NoteDigestPlugin extends Plugin {
     this.addRibbonIcon('book-open-text', '打开 Note Digest', () => { void this.openPanel(); });
     this.addCommand({ id: 'open-learning-panel', name: '打开学习侧栏', callback: () => { void this.openPanel(); } });
     this.addCommand({ id: 'digest-selection', name: 'Digest 选中内容', callback: () => { void this.capture(); } });
+    this.addCommand({id:'read-article', name:'阅读本文', checkCallback:checking=>{
+      const file = this.currentSourceFile();
+      if (!file || file.extension !== 'md' || this.collection.isLearningNote(file.path)) return false;
+      if (!checking) void this.openCurrentReader();
+      return true;
+    }});
     this.addCommand({id:'translate-article', name:'翻译全文', checkCallback: checking => {
-      const file = this.app.workspace.getActiveFile();
+      const file = this.currentSourceFile();
       if (!file || file.extension !== 'md' || this.collection.isLearningNote(file.path)) return false;
       if (!checking) void this.translateCurrentArticle();
       return true;
@@ -92,7 +104,7 @@ export default class NoteDigestPlugin extends Plugin {
         id: expanded ? 'expand-translations' : 'collapse-translations',
         name: expanded ? '展开本文所有译文' : '收起本文所有译文',
         checkCallback: checking => {
-          if (this.app.workspace.getActiveFile()?.extension !== 'md') return false;
+          if (this.currentSourceFile()?.extension !== 'md') return false;
           if (!checking) this.setTranslationFolds(expanded);
           return true;
         },
@@ -126,6 +138,7 @@ export default class NoteDigestPlugin extends Plugin {
       this.refreshHighlights();
     });
     this.registerEvent(this.app.workspace.on('layout-change', () => {
+      this.refreshReadingTools();
       this.watchClaudianPanes();
       this.syncTranslationFolds();
       this.syncPdfHighlights();
@@ -203,10 +216,14 @@ export default class NoteDigestPlugin extends Plugin {
       }
     });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      this.readingNotes.rename(oldPath,file.path);
+      this.refreshReadingTools();
       this.markReadersChanged(oldPath);
       void this.collection.rename(oldPath, file.path).then(() => this.refreshHighlights()).catch(() => new Notice('收藏来源路径更新失败，请重新加载后检查。'));
     }));
     this.registerEvent(this.app.vault.on('delete', file => {
+      this.readingNotes.delete(file.path);
+      this.refreshReadingTools();
       this.markReadersChanged(file.path);
       void this.collection.rename(file.path, null).then(() => this.refreshHighlights()).catch(() => new Notice('收藏来源状态更新失败。'));
     }));
@@ -217,16 +234,17 @@ export default class NoteDigestPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('active-leaf-change', leaf => {
       this.removeSelectionActions();
       if (leaf?.view.getViewType() === CLAUDIAN_VIEW) this.recentClaudianLeaf = leaf;
-      if (leaf?.view instanceof MarkdownView && leaf.view.file?.path !== this.summaryJob?.path) this.stopArticleSummary();
+      this.refreshReadingTools();
+      if (leaf?.view instanceof MarkdownView || leaf?.view instanceof TranslationReader) {
+        this.stopIfSourceChanged();
+      }
       if (leaf?.view instanceof MarkdownView && leaf.view !== this.calloutSource?.view) this.calloutSource = undefined;
     }));
     this.registerEvent(this.app.workspace.on('file-open', file => {
       this.syncTranslationFolds();
       this.syncPdfHighlights();
-      const pdf = (file ?? this.app.workspace.getActiveFile())?.extension.toLowerCase() === 'pdf';
-      for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (view instanceof DigestView) view.updatePdfPageAction(pdf);
-      if (this.articleJob?.path && file?.path !== this.articleJob.path) this.stopArticleTranslation();
-      if (file && file.path !== this.summaryJob?.path) this.stopArticleSummary();
+      this.refreshReadingTools();
+      this.stopIfSourceChanged();
       if (file && file !== this.calloutSource?.file) this.calloutSource = undefined;
     }));
   }
@@ -254,7 +272,7 @@ export default class NoteDigestPlugin extends Plugin {
     this.translationFolds.prune(roots);
   }
   setTranslationFolds(expanded: boolean): void {
-    const file = this.app.workspace.getActiveFile();
+    const file = this.currentSourceFile();
     if (!file || file.extension !== 'md') return;
     for (const {view} of this.app.workspace.getLeavesOfType('markdown')) {
       if (view instanceof MarkdownView && view.file === file) {
@@ -669,6 +687,172 @@ export default class NoteDigestPlugin extends Plugin {
     }
   }
 
+  /** A sidebar can keep focus while a reader or its companion editor owns the document. */
+  private documentLeaf(): WorkspaceLeaf | undefined {
+    const w = this.app.workspace;
+    const active = w.activeLeaf;
+    if (active?.view instanceof TranslationReader || active?.view instanceof MarkdownView) return active;
+    return w.getMostRecentLeaf?.() ?? undefined;
+  }
+  private sourceLeaf(path: string): WorkspaceLeaf | undefined {
+    const w = this.app.workspace;
+    const isSource = ({view}:WorkspaceLeaf) => view instanceof TranslationReader
+      ? view.article?.path === path : view instanceof MarkdownView && view.file?.path === path;
+    const recent = this.documentLeaf();
+    if (recent && isSource(recent)) return recent;
+    return [...w.getLeavesOfType(READER_TYPE),...w.getLeavesOfType('markdown')].find(leaf=>
+      isSource(leaf) && leaf.view.containerEl.checkVisibility?.() !== false);
+  }
+  currentSourceFile(): TFile | null {
+    const view = this.documentLeaf()?.view;
+    if (view instanceof TranslationReader) {
+      const path = view.article?.path;
+      return path && !this.readingNotes?.isNote(path) ? this.app.vault.getFileByPath(path) : null;
+    }
+    const file = view instanceof MarkdownView ? view.file : this.app.workspace.getActiveFile();
+    if (!file || !this.readingNotes?.isNote(file.path)) return file;
+    const path = this.readingNotes.sourceFor(file.path);
+    return path && this.sourceLeaf(path) ? this.app.vault.getFileByPath(path) : null;
+  }
+  private assertArticleText(source: string): void {
+    if (isReadingNoteText(source)) throw new Error('这是个人阅读笔记，请从原文打开 Note Digest。');
+  }
+  private stopIfSourceChanged(): void {
+    if (!this.articleJob && !this.summaryJob) return;
+    const view = this.documentLeaf()?.view;
+    if (view instanceof TranslationReader && !view.article) return;
+    const path = this.currentSourceFile()?.path;
+    if (this.articleJob?.path && this.articleJob.path !== path) this.stopArticleTranslation();
+    if (this.summaryJob?.path && this.summaryJob.path !== path) this.stopArticleSummary();
+  }
+  private refreshReadingTools(): void {
+    if (this.stopped) return;
+    const pdf = this.currentSourceFile()?.extension.toLowerCase() === 'pdf';
+    for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      if (view instanceof DigestView) view.updatePdfPageAction(pdf);
+    }
+    for (const {view} of this.app.workspace.getLeavesOfType(READER_TYPE)) {
+      if (view instanceof TranslationReader) view.refreshNotes();
+    }
+  }
+
+  readingNoteLabel(path: string): string {
+    return this.readingNotes.label(path);
+  }
+  async toggleReadingNotes(path: string, expectedLabel: string): Promise<void> {
+    try {
+      const leaf = this.sourceLeaf(path);
+      const file = this.currentSourceFile();
+      if (!leaf || !file || file.path !== path || file.extension !== 'md' || this.collection.isLearningNote(path)) {
+        throw new Error('请先打开要记笔记的原文。');
+      }
+      const source = await this.storage.read(path);
+      if (this.stopped || source == null || this.currentSourceFile() !== file || this.sourceLeaf(path) !== leaf) {
+        throw new Error('原文已切换，未操作阅读笔记。');
+      }
+      this.assertArticleText(source);
+      await this.readingNotes.toggle(path,leaf,expectedLabel);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '无法打开阅读笔记。');
+    } finally { this.refreshReadingTools(); }
+  }
+
+  private async newReaderLeaf(path: string): Promise<WorkspaceLeaf> {
+    const w = this.app.workspace;
+    // Keep the companion editor visible by opening the tab in the source's tab group.
+    const origin = path && this.sourceLeaf(path);
+    if (origin && origin !== this.documentLeaf()) w.setActiveLeaf(origin,{focus:false});
+    const leaf = w.getLeaf('tab');
+    await leaf.setViewState({type:READER_TYPE,active:true});
+    return leaf;
+  }
+
+  /** The reading page is a local operation. It has no provider or credential dependency. */
+  async openCurrentReader(): Promise<void> {
+    const version = ++this.readerOpenVersion;
+    const current = () => version === this.readerOpenVersion && !this.stopped;
+    try {
+      const file = this.currentSourceFile();
+      if (!file || file.extension !== 'md' || this.collection.isLearningNote(file.path)) throw new Error('请先打开 Markdown 原文。');
+      const path = file.path;
+      const source = await this.storage.read(path);
+      if (source == null) throw new Error('未找到原文。');
+      if (!current() || this.currentSourceFile() !== file || file.path !== path) return;
+      this.assertArticleText(source);
+      const plan = await articleForReading(path,source,this.resultCache,reviewArticleScope(this.app));
+      if (!plan || !current() || this.currentSourceFile() !== file) return;
+      const w = this.app.workspace;
+      const reader = w.getLeavesOfType(READER_TYPE).find(({view})=>view instanceof TranslationReader &&
+        view.wholeArticle && view.article?.path === path);
+      const latest = reader?.view instanceof TranslationReader ? reader.view.completedArticle : undefined;
+      const reading = await readArticleLocally(plan,this.resultCache,this.translationLibrary,latest);
+      const verify = async () => {
+        if (file.path !== path || await this.storage.read(path) !== source) throw new Error('原文已变化，请重新点击「阅读本文」。');
+        return current();
+      };
+      if (!await verify() || this.currentSourceFile() !== file) return;
+      const leaf = reader ?? w.getLeavesOfType(READER_TYPE).find(({view}) =>
+        view instanceof TranslationReader && !view.article) ?? await this.newReaderLeaf(path);
+      if (!current()) return;
+      await w.revealLeaf(leaf);
+      if (!(leaf.view instanceof TranslationReader) || !await verify()) return;
+      this.presentReading(leaf.view,reading);
+      this.refreshReadingTools();
+    } catch (error) {
+      if (current()) new Notice(error instanceof Error ? error.message : '无法打开阅读页。');
+    }
+  }
+  private presentReading(reader: TranslationReader, reading: ArticleReading): void {
+    for (const volume of reading.completedVolumes ?? []) this.translationLibrary.remember(volume);
+    reader.presentArticle(reading);
+  }
+  async runReaderAction(reader: TranslationReader, action: 'digest'|'translate'|'profile'|'notes',
+      expectedLabel?: string): Promise<void> {
+    try {
+      const article = reader.article;
+      const w = this.app.workspace;
+      const leaf = w.getLeavesOfType(READER_TYPE).find(item=>item.view === reader);
+      if (!leaf || !article?.path || article.selection) throw new Error('请从整篇文章的阅读页操作。');
+      if (this.documentLeaf() !== leaf) w.setActiveLeaf(leaf,{focus:false});
+      const current = await this.storage.read(article.path);
+      if (this.stopped || this.documentLeaf() !== leaf || reader.article !== article ||
+          this.currentSourceFile()?.path !== article.path) return;
+      if (current == null || readerSourceShift(article,current) === undefined) {
+        throw new Error('原文已修改或移动，请从原文重新打开「阅读本文」。');
+      }
+      this.assertArticleText(current);
+      if (action === 'notes') return await this.toggleReadingNotes(article.path, expectedLabel ?? this.readingNoteLabel(article.path));
+      if (action === 'profile') return await this.openArticleProfile();
+      if (action === 'digest') return await this.summarizeCurrentArticle();
+      await this.translateCurrentArticle();
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '无法读取当前文章。');
+    }
+  }
+
+  /** Refresh an existing whole-article tab without replacing a single volume or stealing focus. */
+  private async refreshArticleReaders(article: ArticleSummary, latest?: ArticleTranslation): Promise<void> {
+    if (this.stopped || article.selection || !article.path) return;
+    const w = this.app.workspace;
+    const readers = (w.getLeavesOfType?.(READER_TYPE) ?? []).flatMap(({view})=>{
+      if (!(view instanceof TranslationReader) || !view.wholeArticle || view.article?.path !== article.path) return [];
+      const version = (this.readerRefresh.get(view) ?? 0) + 1;
+      this.readerRefresh.set(view,version);
+      return [{view,version,before:view.article}];
+    });
+    if (!readers.length) return;
+    try {
+      const whole = planArticleSummary(article.path,article.source,article.omitted);
+      const reading = await readArticleLocally(whole,this.resultCache,this.translationLibrary,latest);
+      if (this.stopped || await this.storage.read(article.path) !== article.source) return;
+      for (const {view,version,before} of readers) {
+        if (!this.stopped && this.readerRefresh.get(view) === version && view.article === before) this.presentReading(view,reading);
+      }
+    } catch {
+      if (!this.stopped) new Notice('阅读页未能刷新，可从原文重新打开「阅读本文」。');
+    }
+  }
+
   // A reading tab has no active Markdown file. Verify its own source, never a different active tab.
   private async verifyReadingSource(target: TranslationSource): Promise<void> {
     const {article} = firstTranslation(target);
@@ -686,22 +870,20 @@ export default class NoteDigestPlugin extends Plugin {
       const workspace = this.app.workspace;
       let leaf = workspace.getLeavesOfType(READER_TYPE).find(({view}) =>
         view instanceof TranslationReader && view.accepts(target));
-      if (!leaf) {
-        leaf = workspace.getLeaf('tab');
-        await leaf.setViewState({type:READER_TYPE, active:true});
-      }
+      if (!leaf) leaf = await this.newReaderLeaf(firstTranslation(target).article.path);
       await workspace.revealLeaf(leaf);
       if (!(leaf.view instanceof TranslationReader)) throw new Error('无法打开双语阅读。');
       await this.verifyReadingSource(target);
       leaf.view.present(target, rows);
+      this.refreshReadingTools();
     } catch (error) {
       new Notice(error instanceof Error ? error.message : '无法打开双语阅读。');
     }
   }
 
-  async openReaderSource(target: TranslationSource, offset?: number): Promise<void> {
+  async openReaderSource(target: TranslationSource | ArticleSummary, offset?: number): Promise<void> {
     try {
-      const {article} = firstTranslation(target);
+      const article = 'parts' in target ? target : firstTranslation(target).article;
       // Reading the current note is always safe. Only scroll to a paragraph we can still place.
       const current = await this.storage.read(article.path).catch(()=>null);
       if (this.stopped) return;
@@ -748,11 +930,12 @@ export default class NoteDigestPlugin extends Plugin {
 
   private async checkReadingScope(): Promise<void> {
     try {
-      const file=this.app.workspace.getActiveFile();
+      const file=this.currentSourceFile();
       if (!file || file.extension!=='md' || this.collection.isLearningNote(file.path)) throw new Error('请先打开 Markdown 原文。');
       const path=file.path;
       const source=await this.storage.read(path);
       if (source==null) throw new Error('无法读取原文。');
+      this.assertArticleText(source);
       const plan=await articleForReading(path,source,this.resultCache,reviewArticleScope(this.app),true);
       if (plan) new Notice('已在本机核对正文范围。再次打开全文操作即可使用，不会自动请求 AI。');
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法核对正文。'); }
@@ -775,7 +958,7 @@ export default class NoteDigestPlugin extends Plugin {
   }, navigation?: ResultNavigation): Promise<void> {
     let {state} = options;
     const selection = state?.article.selection ?? options.selection;
-    const file = selection && 'sidebar' in selection ? null : this.app.workspace.getActiveFile();
+    const file = selection && 'sidebar' in selection ? null : this.currentSourceFile();
     const path = state?.article.path ?? (selection && 'path' in selection ? selection.path : file?.path ?? '');
     if (!(selection && 'sidebar' in selection) && (!file || file.extension !== 'md' || file.path !== path || this.collection.isLearningNote(path))) {
       new Notice('请先打开要翻译的 Markdown 原文。');
@@ -787,7 +970,10 @@ export default class NoteDigestPlugin extends Plugin {
     const current = () => !this.stopped && generation === this.generation;
     this.articleJob = {generation, path, full:!selection && !state, stop: () => {
       this.generation++;
-      if (state && panel) panel.renderArticleTranslation(state, '翻译已停止。');
+      if (state && panel) {
+        panel.renderArticleTranslation(state, '翻译已停止。');
+        void this.refreshArticleReaders(state.article,state);
+      }
     }};
     try {
       panel = await this.resultPanel(navigation);
@@ -796,11 +982,12 @@ export default class NoteDigestPlugin extends Plugin {
       const expected = state ? articleFileSource(state.article) : selection && 'path' in selection ? selection.source : source;
       const verify = (content: string | null | undefined) => {
         if (!current()) throw new Error('翻译已停止。');
-        if (file && (this.app.workspace.getActiveFile() !== file || file.path !== path || content == null || content !== expected)) {
+        if (file && (this.currentSourceFile() !== file || file.path !== path || content == null || content !== expected)) {
           throw new Error('原文已切换或修改，请从原文重新发起翻译。');
         }
       };
       verify(source);
+      if (file) this.assertArticleText(source!);
       if (!state) {
         const article = selection ? planSelectedSummary(selection, 'translation') :
           await articleForReading(path,source!,this.resultCache,reviewArticleScope(this.app));
@@ -834,6 +1021,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (current()) {
         this.translationLibrary.remember(state);
         panel.renderArticleTranslation(state);
+        await this.refreshArticleReaders(state.article,state);
       }
     } catch (error) {
       if (!current()) return;
@@ -858,7 +1046,7 @@ export default class NoteDigestPlugin extends Plugin {
     return this.showDigest(undefined, false, undefined, undefined, 'cached');
   }
   readWholeArticle(plan: ArticleSummary): Promise<void> {
-    if (plan.selection || plan.batch || this.app.workspace.getActiveFile()?.path !== plan.path) {
+    if (plan.selection || plan.batch || this.currentSourceFile()?.path !== plan.path) {
       new Notice('请先打开要通读的原文。');
       return Promise.resolve();
     }
@@ -881,7 +1069,7 @@ export default class NoteDigestPlugin extends Plugin {
   private async showDigest(selection?: DigestSelection, regenerate = false, batch?: {article: ArticleSummary; index: number},
     navigation?: ResultNavigation, intent?: 'cached' | ArticleSummary): Promise<void> {
     if (selection && 'pdf' in selection) { new Notice('PDF 选区可使用「翻译」或「语境解释」。'); return; }
-    const active = this.app.workspace.getActiveFile();
+    const active = this.currentSourceFile();
     const file = selection && 'sidebar' in selection ? null : active;
     if ((!selection || 'path' in selection) && (!file || file.extension !== 'md' ||
         this.collection.isLearningNote(file.path) || (selection && selection.path !== file.path) ||
@@ -900,7 +1088,7 @@ export default class NoteDigestPlugin extends Plugin {
     let stale = false;
     const checkActive = () => {
       if (!isCurrent() || job.cancelled) throw new Error('摘要已停止。');
-      if (file && this.app.workspace.getActiveFile() !== file) throw new Error('已切换文章，摘要已停止。');
+      if (file && this.currentSourceFile() !== file) throw new Error('已切换文章，摘要已停止。');
     };
     try {
       panel = await this.resultPanel(navigation);
@@ -913,6 +1101,7 @@ export default class NoteDigestPlugin extends Plugin {
         stale = true;
         throw new Error('原文已修改，请重新选择或打开 Digest。');
       }
+      if (file) this.assertArticleText(source!);
       const plan = batch?.article.batches ? batch.article : selection ? planSelectedSummary(selection) :
         await articleForReading(path,source!,this.resultCache,reviewArticleScope(this.app));
       if (!plan) return;
@@ -991,7 +1180,7 @@ export default class NoteDigestPlugin extends Plugin {
   }
   private async checkArticleSource(article: ArticleSummary): Promise<void> {
     const expected = articleFileSource(article);
-    if (expected !== undefined && (this.app.workspace.getActiveFile()?.path !== article.path ||
+    if (expected !== undefined && (this.currentSourceFile()?.path !== article.path ||
         await this.storage.read(article.path) !== expected)) throw new Error('原文已切换或修改，请重新打开 Digest。');
   }
   async revealArticlePart(article: ArticleSummary, part: ArticlePart): Promise<void> {
@@ -1001,7 +1190,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (!file) throw new Error('无法定位原文。');
       const line = (articleFileSource(article) ?? article.source).slice(0, part.start).split('\n').length - 1;
       const leaf = this.app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view instanceof MarkdownView && leaf.view.file === file);
-      await (leaf ?? this.app.workspace.getLeaf(false)).openFile(file, {active: true, eState: {line}});
+      await (leaf ?? this.app.workspace.getLeaf('tab')).openFile(file, {active: true, eState: {line}});
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法定位原文。'); }
   }
   async translateSection(article: ArticleSummary, index: number, returnScroll: number, regenerate = false): Promise<void> {
@@ -1031,7 +1220,14 @@ export default class NoteDigestPlugin extends Plugin {
         if (!rows) throw new Error(state.failures[0] ?? '本节没有可翻译的文字。');
         result.push(...rows);
       }
-      if (current()) panel.renderSectionTranslation(article, index, returnScroll, result);
+      if (current()) {
+        panel.renderSectionTranslation(article, index, returnScroll, result);
+        if (!article.selection && index < article.parts.length) {
+          const section = selectTranslationVolume(planArticleTranslation({...article,parts:[article.parts[index]]}));
+          section.translations = [result];
+          await this.refreshArticleReaders(article,section);
+        }
+      }
     } catch (error) {
       if (current()) panel.renderSectionTranslation(article, index, returnScroll, [], error instanceof Error ? error.message : '翻译失败。');
     }
@@ -1042,11 +1238,12 @@ export default class NoteDigestPlugin extends Plugin {
     await this.checkArticleSource(article);
     const change = await changeArticleTranslation(state, undo);
     await this.storage.update(article.path, current => {
-      if (this.stopped || this.generation !== generation || this.app.workspace.getActiveFile()?.path !== article.path ||
+      if (this.stopped || this.generation !== generation || this.currentSourceFile()?.path !== article.path ||
           current !== article.source) throw new Error('原文或当前操作已变化，未改动笔记。请重新打开翻译。');
       return change.state.article.source;
     });
     this.translationLibrary.rebase(state, change.state);
+    await this.refreshArticleReaders(change.state.article, change.state);
     return change;
   }
   async writeSectionTranslation(article: ArticleSummary, index: number, paragraphs: ParagraphTranslation[], undo = false): Promise<ArticleSummary> {
@@ -1056,6 +1253,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (current !== article.source) throw new Error('原文已修改，请重新打开本节后操作。');
       return changed.source;
     });
+    await this.refreshArticleReaders(changed);
     return changed;
   }
   async returnToDigest(panel: DigestView, article: ArticleSummary, scroll: number): Promise<void> {
@@ -1096,7 +1294,7 @@ export default class NoteDigestPlugin extends Plugin {
       const markdown = `# ${label}\n\n${articleMaterialMarkdown(article,pane)}\n`;
       const saved = await createMarkdownNote(this.app.vault, siblingMarkdownPath(path,label), markdown, async () => {
         await this.checkArticleSource(article);
-        if (this.stopped || generation !== this.generation || this.app.workspace.getActiveFile()?.path !== path) {
+        if (this.stopped || generation !== this.generation || this.currentSourceFile()?.path !== path) {
           throw new Error('已切换文章或操作，未导出资料。');
         }
       });
@@ -1110,7 +1308,7 @@ export default class NoteDigestPlugin extends Plugin {
     const generation=this.generation;
     const path=article.path;
     const verify=()=>{
-      if (this.stopped || generation!==this.generation || this.app.workspace.getActiveFile()?.path!==path) {
+      if (this.stopped || generation!==this.generation || this.currentSourceFile()?.path!==path) {
         throw new Error('当前文章或操作已变化，未改动笔记。');
       }
     };
@@ -1120,6 +1318,7 @@ export default class NoteDigestPlugin extends Plugin {
     if (source==null) throw new Error('找不到原文。');
     if (source!==articleFileSource(article)) {
       if (article.selection) throw new Error('原文已修改，请重新选择。');
+      this.assertArticleText(source);
       const fresh=await articleForReading(path,source,this.resultCache,reviewArticleScope(this.app));
       if (!fresh) throw new Error('已取消，未改动笔记。');
       article=restoreOverview(article,fresh);
@@ -1190,7 +1389,7 @@ export default class NoteDigestPlugin extends Plugin {
     if (!view?.file) throw new Error('请在 Markdown 文章或侧栏中选择英文。');
     const file = view.file;
     const path = file.path;
-    if (this.collection.isLearningNote(path) && !(allowWordNote && this.collection.isWordNote(path))) {
+    if (this.readingNotes?.isNote(path) || (this.collection.isLearningNote(path) && !(allowWordNote && this.collection.isWordNote(path)))) {
       throw new Error('请从原文章选择内容。');
     }
     const domText = selection?.toString() ?? '';
@@ -1206,6 +1405,7 @@ export default class NoteDigestPlugin extends Plugin {
     const editing = view.getMode() === 'source';
     const cm = editing ? (view.editor as CodeMirrorEditor).cm : undefined;
     const source = editing ? view.editor.getValue() : undefined;
+    if (source !== undefined) this.assertArticleText(source);
     if (source !== undefined && !widget) {
       const text = view.editor.getSelection();
       const offset = view.editor.posToOffset(view.editor.getCursor('from'));
@@ -1252,6 +1452,7 @@ export default class NoteDigestPlugin extends Plugin {
       }
     }
     const body = source ?? await this.app.vault.read(file);
+    this.assertArticleText(body);
     const checkedSection = rendered?.section;
     if (checkedSection && checkedSection.lineStart >= articleBody(body).split('\n').length) {
       throw new Error('请从原文章选择内容，不要收藏生成的学习区。');
@@ -1341,6 +1542,7 @@ export default class NoteDigestPlugin extends Plugin {
       const article = 'source' in selection ? selection : undefined;
       if ('pdf' in selection) this.checkPdfSource(selection);
       const file = article ? this.app.vault.getFileByPath(article.path) : null;
+      if (article) this.assertArticleText(article.source);
       if (article && (!file || await this.app.vault.read(file) !== article.source)) throw new Error('原文已修改，请重新选择。');
       if (generation !== this.generation) return;
       const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
