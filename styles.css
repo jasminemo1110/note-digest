@@ -32,7 +32,8 @@
 .note-digest-toolbar { position: sticky; top: 0; z-index: 1; background: var(--background-primary); padding: 8px 0; }
 .note-digest-history { display: inline-flex; gap: 4px; }
 .note-digest-toolbar > button[aria-pressed="true"] { color: var(--text-on-accent); background: var(--interactive-accent); }
-.note-digest-toolbar [hidden], .note-digest-mode-hint[hidden], .note-digest-fold-actions[hidden] { display: none; }
+.note-digest-toolbar [hidden], .note-digest-mode-hint[hidden], .note-digest-fold-actions[hidden],
+.note-digest-result-body[hidden], .note-digest-mode-home[hidden] { display: none; }
 .note-digest-modes:not([hidden]) {
   display: flex; flex: 1 0 100%; gap: 3px;
   padding: 3px; background: var(--background-secondary); border-radius: var(--radius-m);

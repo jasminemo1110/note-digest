@@ -42,6 +42,7 @@ export default class NoteDigestPlugin extends Plugin {
   resultCache!: ResultCache;
   get secretName(): string { return this.collection.secretName; }
   private generation = 0;
+  get actionVersion(): number { return this.generation; }
   private readonly exporting = new Set<string>();
   readonly translationLibrary = new TranslationLibrary();
   private readonly translationFolds = new TranslationFolds();

@@ -35,6 +35,11 @@ interface ArticleDisplay {
 }
 export class DigestView extends ItemView {
   private renderRevision = 0;
+  private resultBody!: HTMLElement;
+  private articleResult = false;
+  private lastArticle?: ResultHistoryEntry;
+  private modeChoice?: {version: number; article: boolean};
+  private resultScroll = 0;
   private syncToolbar?: (pdf: boolean) => void;
   private pdfPageDisplay?: string;
   private translationDisplay?: {
@@ -54,6 +59,7 @@ export class DigestView extends ItemView {
   async onOpen(): Promise<void> { this.render(); }
   async onClose(): Promise<void> {
     this.syncToolbar = undefined;
+    this.lastArticle = this.modeChoice = undefined;
     this.plugin.stopArticleTranslation();
     this.clearResultHistory();
     this.currentResult = undefined;
@@ -73,6 +79,9 @@ export class DigestView extends ItemView {
     this.contentEl.querySelector('.note-digest-history')?.remove();
   }
   private startRender(): HTMLElement {
+    if (this.articleResult && this.currentResult?.source) {
+      this.lastArticle = {page:this.currentResult, scroll:this.resultBody.hidden ? this.resultScroll : this.contentEl.scrollTop};
+    }
     this.renderRevision++;
     this.pdfPageDisplay = undefined;
     this.translationDisplay = undefined;
@@ -83,10 +92,11 @@ export class DigestView extends ItemView {
       this.previousResults.push(this.pendingParent);
       this.pendingParent = undefined;
       this.nextResults.length = 0;
-      el.scrollTop = 0;
+      this.contentEl.scrollTop = 0;
     }
     el.createEl('h2', {text: 'Note Digest'});
-    return el;
+    this.resultBody = el.createDiv({cls:'note-digest-result-body'});
+    return this.resultBody;
   }
   resultExcerpt(selection: Selection, includeContext = true): {
     region: HTMLElement; digest?: SidebarSelection; excerpt: ClaudianExcerpt;
@@ -118,19 +128,40 @@ export class DigestView extends ItemView {
     }
     return selection.text;
   }
-  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'profile' | 'pdf-page' | 'article-translation', pdf = false): void {
+  private renderToolbar(body: HTMLElement, mode?: Action | 'idle' | 'full' | 'profile' | 'pdf-page' | 'article-translation', pdf = false): void {
+    const el = this.contentEl.createDiv();
+    this.contentEl.insertBefore(el, body);
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
     const modes = actions.createDiv({cls:'note-digest-modes',attr:{role:'group','aria-label':'使用场景'}});
     const study = modes.createEl('button', {text:'英语学习'});
     const article = modes.createEl('button', {text:'文章阅读'});
-    let articleMode = mode === 'full' || mode === 'profile' || mode === 'article-translation';
+    const resultIsArticle = this.articleResult = mode === 'full' || mode === 'profile' || mode === 'article-translation';
+    // A later progress update from the same action must not pull the user back to the other tab.
+    if (this.modeChoice?.version !== this.plugin.actionVersion) this.modeChoice = undefined;
+    let articleMode = this.modeChoice?.article ?? resultIsArticle;
+    const home = this.contentEl.createDiv({cls:'note-digest-mode-home'});
+    const originalPath = this.app.workspace.getActiveFile()?.path ?? this.currentResult?.source?.path;
+    let homePath: string | undefined;
+    let lastShowArticle: boolean | undefined;
     for (const button of [study, article]) {
-      // Keep both the live selection and the current result when changing tools.
       button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {
-        if (button.hidden) return;
+      button.onclick = async () => {
+        if (button.hidden || !button.isConnected || articleMode === (button === article)) return;
+        if (typeof this.plugin.actionVersion === 'number') {
+          this.modeChoice = {version:this.plugin.actionVersion, article:button === article};
+        }
         articleMode = button === article;
         this.updatePdfPageAction(false);
+        const previous = this.lastArticle;
+        if (articleMode && !resultIsArticle && previous?.page.source &&
+            previous.page.source.path === this.app.workspace.getActiveFile()?.path) {
+          const valid = await this.plugin.restoreResultFromHistory(previous.page.source);
+          if (valid === false) this.lastArticle = undefined;
+          if (!valid || !button.isConnected || !articleMode ||
+              previous.page.source.path !== this.app.workspace.getActiveFile()?.path) return;
+          previous.page.restore();
+          this.contentEl.scrollTop = previous.scroll;
+        }
       };
     }
     this.renderResultNavigation(actions);
@@ -159,8 +190,7 @@ export class DigestView extends ItemView {
     const hint = el.createEl('p', {cls:'note-digest-muted note-digest-mode-hint'});
     const studyHint = !mode ? '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。' :
       mode === 'idle' ? '已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。' : '';
-    const articleHint = mode === 'full' || mode === 'profile' ? '' :
-      '「Digest 全文」通读正文并整理摘要、术语等。「文章资料」打开本机术语表和其他资料。';
+    const articleHint = '「Digest 全文」通读正文并整理摘要、术语等。「文章资料」打开本机术语表和其他资料。';
     this.syncToolbar = activePdf => {
       const showArticle = articleMode && !activePdf;
       modes.hidden = study.hidden = article.hidden = activePdf;
@@ -172,8 +202,24 @@ export class DigestView extends ItemView {
       }
       page.hidden = !activePdf;
       folds.hidden = !showArticle;
-      hint.textContent = showArticle ? articleHint : activePdf && mode === 'idle' ? '' : studyHint;
+      const path = this.app.workspace.getActiveFile()?.path ?? originalPath;
+      const otherFile = !!path && !!originalPath && originalPath !== path;
+      const showResult = showArticle === resultIsArticle && !otherFile;
+      const history = actions.querySelector<HTMLElement>('.note-digest-history');
+      if (history) history.hidden = !showResult;
+      if (showArticle) hint.textContent = showResult ? '' : articleHint;
+      else if (!showResult) hint.textContent = '选中单词或句子，点击「翻译」或「语境解释」。';
+      else hint.textContent = activePdf && mode === 'idle' ? '' : studyHint;
       hint.hidden = !hint.textContent;
+      if (lastShowArticle === showArticle && homePath === path) return;
+      if (lastShowArticle !== undefined && !body.hidden) this.resultScroll = this.contentEl.scrollTop;
+      body.hidden = !showResult;
+      home.hidden = showResult;
+      home.empty();
+      if (!showResult && !showArticle && path) this.renderCollection(path,home);
+      if (lastShowArticle !== undefined) this.contentEl.scrollTop = showResult ? this.resultScroll : 0;
+      lastShowArticle = showArticle;
+      homePath = path;
     };
     const extension = this.app.workspace.getActiveFile()?.extension?.toLowerCase();
     this.updatePdfPageAction(extension ? extension === 'pdf' : pdf);
@@ -383,7 +429,7 @@ export class DigestView extends ItemView {
     renderRow('含义', result.translation);
   }
   private renderSidebarSave(selection: SidebarSelection, result: DigestResult): void {
-    const section = this.contentEl.createDiv({cls:'note-digest-save'});
+    const section = this.resultBody.createDiv({cls:'note-digest-save'});
     const actions = section.createDiv({cls:'note-digest-actions'});
     const save = actions.createEl('button', {text:'收藏到单词笔记', cls:'mod-cta'});
     let open: HTMLButtonElement | undefined;
@@ -415,7 +461,8 @@ export class DigestView extends ItemView {
   renderTranslationPlan(plan: TranslationPlan): void {
     this.selectionView = plan.article.selection;
     const el = this.startRender();
-    el.scrollTop = 0;
+    this.contentEl.scrollTop = 0;
+    this.currentResult = {source:plan.article, restore:()=>this.renderTranslationPlan(plan)};
     this.renderToolbar(el, 'article-translation');
     el.createEl('h3', {text:'分篇翻译'});
     el.createEl('p', {text:`正文约 ${plan.words.toLocaleString()} 个英文词，按原文顺序分为 ${plan.volumes.length} 篇。每篇最多 ${MAX_TRANSLATION_WORDS.toLocaleString()} 词或 ${MAX_TRANSLATION_BATCHES} 批，只翻译你选择的篇目。`});
@@ -440,7 +487,7 @@ export class DigestView extends ItemView {
       this.selectionView = selection;
     }
     const el = this.startRender();
-    el.scrollTop = 0;
+    this.contentEl.scrollTop = 0;
     this.renderToolbar(el, selection ? 'translate' : 'article-translation');
     const scope = selection ? '选区翻译' : batch ? `第 ${batch.index + 1} / ${batch.total} 篇` : '全文翻译';
     el.createEl('h3', {text:path ? `${path.split('/').at(-1)!.replace(/\.md$/, '')} · ${scope}` : scope});
@@ -583,7 +630,8 @@ export class DigestView extends ItemView {
     if (!batches?.length) return;
     if (this.selectionView && (!('path' in this.selectionView) || this.selectionView.path !== article.path)) this.selectionView = undefined;
     const el = this.startRender();
-    el.scrollTop = 0;
+    this.contentEl.scrollTop = 0;
+    this.currentResult = {source:article, restore:()=>this.renderArticleBatchPlan(article)};
     this.renderToolbar(el, 'full');
     el.createEl('h3', {text:article.path.split('/').at(-1)!.replace(/\.md$/, '')});
     el.createEl('p', {text:`正文共 ${article.parts.length} 节，已按原文顺序分为 ${batches.length} 篇。每篇最多处理 ${MAX_SECTIONS} 节。`});
@@ -694,7 +742,7 @@ export class DigestView extends ItemView {
     const title = path ? path.split('/').at(-1)!.replace(/\.md$/, '') : '侧栏选区';
     el.createEl('h3', {text:title, cls:'note-digest-original'});
     if (profile && article) {
-      el.scrollTop = 0;
+      if (!el.hidden) this.contentEl.scrollTop = 0;
       const tabs = el.createDiv({cls:'note-digest-profile-tabs', attr:{role:'group','aria-label':'通读结果'}});
       const choices = [['summary','摘要'], ['terms',`术语表 (${profile.terms.length})`], ['other','其他资料']] as const;
       for (const [next, label] of choices) {
@@ -771,7 +819,7 @@ export class DigestView extends ItemView {
       const regenerate = actions.createEl('button', {text:'重新生成'});
       regenerate.onclick = () => { void this.plugin.retryDigest(article, true); };
     }
-    if (path && !running) this.renderCollection(path);
+    if (selection && path && !running) this.renderCollection(path);
   }
   private renderSectionActions(parent: HTMLElement, article: ArticleSummary, index: number): void {
     const actions = parent.createDiv({cls:'note-digest-actions'});
@@ -818,13 +866,13 @@ export class DigestView extends ItemView {
       }
       if (!busy) this.renderCollection(target.path);
     }
-    el.scrollTop = scroll;
+    this.contentEl.scrollTop = scroll;
   }
 
   renderSectionTranslation(article: ArticleSummary, index: number, scroll: number, paragraphs: ParagraphTranslation[],
     status = '', running = false): void {
     const el = this.startRender();
-    el.scrollTop = 0;
+    this.contentEl.scrollTop = 0;
     if (paragraphs.length) {
       const rememberedSelection = this.selectionView;
       const source = articleFileSource(article);
@@ -992,7 +1040,7 @@ export class DigestView extends ItemView {
 
   private renderSave(selection: SelectionSnapshot | PdfSelection, result: DigestResult, mode: Action): void {
     const located = 'source' in selection && canCollectSelection(selection) ? selection : undefined;
-    const el=this.contentEl.createDiv({cls:'note-digest-save'});
+    const el=this.resultBody.createDiv({cls:'note-digest-save'});
     el.createEl('h3',{text:'收藏到学习笔记'});
     let target: HTMLSelectElement | undefined;
     if ('source' in selection) {
@@ -1071,16 +1119,16 @@ export class DigestView extends ItemView {
       refreshUpdate();
     }
   }
-  private showCollectionChange(path: string, text: string): void {
-    this.renderCollection(path);
-    this.contentEl.querySelector('[data-note-digest-deletion]')?.remove();
-    const notice=this.contentEl.createEl('p',{text,cls:'note-digest-result',attr:{role:'status'}});
+  private showCollectionChange(path: string, text: string, parent: HTMLElement): void {
+    this.renderCollection(path,parent);
+    parent.querySelector('[data-note-digest-deletion]')?.remove();
+    const notice=parent.createEl('p',{text,cls:'note-digest-result',attr:{role:'status'}});
     notice.dataset.noteDigestDeletion='true';
   }
-  private renderCollection(path: string): void {
-    this.contentEl.querySelector('.note-digest-collection')?.remove();
+  private renderCollection(path: string, parent = this.resultBody): void {
+    parent.querySelector('.note-digest-collection')?.remove();
     const records=this.plugin.collection.recordsFor(path,true);if(!records.length)return;
-    const list=this.contentEl.createDiv({cls:'note-digest-collection'});
+    const list=parent.createDiv({cls:'note-digest-collection'});
     list.createEl('h3',{text:`本文收藏（${records.length}）`});
     if (/\.md$/.test(path)) {
       const compact=list.createEl('button',{text:'整理旧版卡片并分组'});
@@ -1122,7 +1170,7 @@ export class DigestView extends ItemView {
           cancel.disabled=!record.active;
           cancel.onclick=async()=>{
             cancel.disabled=true;
-            try { await this.plugin.removeHighlight(record.id);this.renderCollection(path); }
+            try { await this.plugin.removeHighlight(record.id);if (row.isConnected) this.renderCollection(path,parent); }
             catch { cancel.disabled=false;cancel.textContent='取消失败，点击重试'; }
           };
           remove=cancel;
@@ -1140,7 +1188,7 @@ export class DigestView extends ItemView {
             message.textContent='正在撤销…';
             try {
               const report=await this.plugin.undoCollectionSave(record.id);
-              if (report.complete && row.isConnected) this.showCollectionChange(path, report.text);
+              if (report.complete && row.isConnected) this.showCollectionChange(path, report.text,parent);
               else message.textContent=report.text;
             } catch(error) {
               message.textContent=error instanceof Error?error.message:'撤销失败，请重试。';
@@ -1152,7 +1200,7 @@ export class DigestView extends ItemView {
           erase.disabled=true;if(remove) remove.disabled=true;message.textContent='正在检查并删除对应卡片…';
           try {
             const report=await this.plugin.removeNotes(record.id);
-            if (row.isConnected) this.showCollectionChange(path, report);
+            if (row.isConnected) this.showCollectionChange(path, report,parent);
           } catch(error) {
             message.textContent=error instanceof Error?error.message:'删除失败，请重试';erase.disabled=false;
           }

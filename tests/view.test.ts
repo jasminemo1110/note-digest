@@ -1165,3 +1165,59 @@ test('reader notices only reflect the latest verified change, never a delayed re
   await Promise.resolve();
   assert.equal(status.textContent,'');
 });
+
+test('switching to study shows this note’s collection, hides the article and restores its tab and scroll', async()=>{
+  const {view,document,calls,plugin,article,button,active}=profileFixture();
+  const file={path:article.path,extension:'md'};
+  view.app.workspace.getActiveFile=()=>file;
+  const action=Object.assign(plugin,{actionVersion:1});
+  plugin.collection.recordsFor=((path:string)=>[{id:'card',kind:'word',anchor:{text:path===article.path?'agency':'next'},
+    result:explained,active:true,savedTo:[]}]) as any;
+  const visible=(selector:string)=>[...document.querySelectorAll(selector)].filter(el=>!el.closest('[hidden]'));
+  view.renderArticleSummary(article.path,article,'',false,undefined,true);
+  view.contentEl.scrollTop=144;
+  assert.equal(visible('.note-digest-collection').length,0);
+  button('英语学习').click();
+  assert.equal(view.contentEl.scrollTop,0);
+  assert.equal(visible('.note-digest-profile-tabs,.note-digest-profile-entry').length,0);
+  assert.match(visible('.note-digest-collection')[0].textContent!,/本文收藏（1）.*agency/);
+  button('文章阅读').click();
+  assert.equal(active(),'术语表 (1)');
+  assert.equal(view.contentEl.scrollTop,144);
+  assert.equal(visible('.note-digest-profile-entry').length,1);
+  assert.equal(visible('.note-digest-collection').length,0);
+  assert.deepEqual(calls,[]);
+  button('英语学习').click();
+  action.actionVersion++;
+  view.render(snapshot(article.path,article.source,'agency'),explained);
+  assert.equal(visible('blockquote').length,1);
+  await button('文章阅读').onclick!(new (domEvent(document))('click') as any);
+  assert.equal(visible('.note-digest-profile-entry').length,1);
+  assert.equal(view.contentEl.scrollTop,144);
+  assert.deepEqual(calls.map(c=>c[0]),['history']);
+  file.path='B.md';
+  view.updatePdfPageAction(false);
+  button('英语学习').click();
+  assert.match(visible('.note-digest-collection')[0].textContent!,/next/);
+  button('文章阅读').click();
+  assert.equal(visible('.note-digest-profile-entry').length,0);
+});
+
+test('a late Digest completion stays behind the study tab and new commands select their own mode',()=>{
+  const {view,document,plugin,article,button,calls}=profileFixture();
+  view.app.workspace.getActiveFile=()=>({path:article.path,extension:'md'});
+  const action=Object.assign(plugin,{actionVersion:7});
+  view.renderArticleSummary(article.path,undefined,'正在通读',true);
+  button('英语学习').click();
+  view.renderArticleSummary(article.path,article);
+  assert.equal(button('英语学习').getAttribute('aria-pressed'),'true');
+  assert.ok(document.querySelector('.note-digest-profile-tabs')!.closest('[hidden]'));
+  button('文章阅读').click();
+  assert.ok(!document.querySelector('.note-digest-profile-tabs')!.closest('[hidden]'));
+  button('英语学习').click();
+  action.actionVersion++;
+  view.renderArticleSummary(article.path,article,'',false,undefined,true);
+  assert.equal(button('文章阅读').getAttribute('aria-pressed'),'true');
+  assert.ok(!document.querySelector('.note-digest-profile-tabs')!.closest('[hidden]'));
+  assert.deepEqual(calls,[]);
+});
