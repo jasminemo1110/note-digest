@@ -19,6 +19,7 @@ import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
+import { TranslationLibrary } from './translation-library';
 import { createTranslationNote, getTranslationRows, translationExport, type TranslationSource } from './translation-export';
 import { TranslationFolds } from './translation-folds';
 import { changeArticleTranslation, changeSectionTranslation } from './section-translation';
@@ -39,6 +40,7 @@ export default class NoteDigestPlugin extends Plugin {
   get secretName(): string { return this.collection.secretName; }
   private generation = 0;
   private readonly exporting = new Set<string>();
+  readonly translationLibrary = new TranslationLibrary();
   private readonly translationFolds = new TranslationFolds();
   private stopped = false;
   private quoteBusy = false;
@@ -227,6 +229,7 @@ export default class NoteDigestPlugin extends Plugin {
     for (const {overlay} of this.pdfHighlights.values()) overlay.dispose();
     this.pdfHighlights.clear();
     this.translationFolds.destroy();
+    this.translationLibrary.clear();
     this.calloutTitleRequest?.abort();
     for (const cleanup of this.claudianPanes.values()) cleanup();
     this.claudianPanes.clear();
@@ -786,6 +789,7 @@ export default class NoteDigestPlugin extends Plugin {
       };
       if (!current()) return;
       const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
+      if (options.regenerate) this.translationLibrary.forget(state);
       state = await translateArticle(state, key ?? '', requestUrl, {
         cache:this.resultCache, checkCurrent, retry:options.retry, regenerate:options.regenerate,
         onProgress: next => {
@@ -794,7 +798,10 @@ export default class NoteDigestPlugin extends Plugin {
           panel!.renderArticleTranslation(next, '', true);
         },
       });
-      if (current()) panel.renderArticleTranslation(state);
+      if (current()) {
+        this.translationLibrary.remember(state);
+        panel.renderArticleTranslation(state);
+      }
     } catch (error) {
       if (!current()) return;
       const message = error instanceof Error ? error.message : '翻译失败，请重新打开原文。';
@@ -952,6 +959,7 @@ export default class NoteDigestPlugin extends Plugin {
           current !== article.source) throw new Error('原文或当前操作已变化，未改动笔记。请重新打开翻译。');
       return change.state.article.source;
     });
+    this.translationLibrary.rebase(state, change.state);
     return change;
   }
   async writeSectionTranslation(article: ArticleSummary, index: number, paragraphs: ParagraphTranslation[], undo = false): Promise<ArticleSummary> {

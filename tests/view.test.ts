@@ -6,6 +6,7 @@ import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAn
 import {proseText} from '../src/markdown-source';
 import {articleTranslationParagraphs,planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
 import {planArticleTranslation,selectTranslationVolume} from '../src/article-translation';
+import {TranslationLibrary} from '../src/translation-library';
 import {changeArticleTranslation,changeSectionTranslation} from '../src/section-translation';
 import type {PdfPageSource, PdfPageTranslation} from '../src/pdf-page';
 const bundled=await build({entryPoints:['src/view.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
@@ -26,7 +27,7 @@ function setup() {
   class ItemView {contentEl=document.createElement('div');app=app;constructor(){document.body.append(this.contentEl);}}
   const module={exports:{} as any};
   new Function('require','module','exports',bundled.outputFiles[0].text)(()=>({ItemView}),module,module.exports);
-  const plugin={collection:{recordsFor:()=>[],notePathFor:()=>undefined,matchingWords:async():Promise<any[]>=>[],updateExplanation:async(...args:any[])=>{calls.push(["update",...args]);return "已更新单词卡";}},run:async(...args:any[])=>calls.push(['run',...args]),collect:async(...args:any[])=>{calls.push(['collect',...args]);return {text:'已保存',duplicate:false};},removeNotes:async(...args:any[])=>{calls.push(['removeNotes',...args]);return '已删除';},insert:async(...args:any[])=>calls.push(['insert',...args]),
+  const plugin={translationLibrary:new TranslationLibrary(),collection:{recordsFor:()=>[],notePathFor:()=>undefined,matchingWords:async():Promise<any[]>=>[],updateExplanation:async(...args:any[])=>{calls.push(["update",...args]);return "已更新单词卡";}},run:async(...args:any[])=>calls.push(['run',...args]),collect:async(...args:any[])=>{calls.push(['collect',...args]);return {text:'已保存',duplicate:false};},removeNotes:async(...args:any[])=>{calls.push(['removeNotes',...args]);return '已删除';},insert:async(...args:any[])=>calls.push(['insert',...args]),
     summarizeCurrentArticle:(...args:any[])=>calls.push(['summarize',...args]),
     summarizeSelection:(...args:any[])=>calls.push(['summarizeSelection',...args]),
     retryDigest:(...args:any[])=>calls.push(['retry',...args]),
@@ -873,7 +874,7 @@ function readerFixture() {
     openReaderSource:async(...args:unknown[])=>calls.push(['source',...args]),
     openTranslationReader:async(target:unknown)=>calls.push(['reader',target]),
   });
-  return {document,calls,reader,button,view,rows,state};
+  return {document,calls,reader,button,view,rows,state,plugin};
 }
 
 test('complete results open the reader or export directly, without inserting into the source',async()=>{
@@ -941,4 +942,39 @@ test('reader changes layout around the first visible pair and can still switch t
   button('左右对照').click();
   assert.equal(scroll.scrollTop,290);
   assert.equal(root.dataset.mode,'columns');
+});
+
+test('volume choices reuse only finished results and enable full reading and export only when all are available',async()=>{
+  const {view,button,plugin,document,calls}=readerFixture();
+  const plan=planArticleTranslation(planArticleSummary('a.md','word '.repeat(5300)));
+  const [a,b]=plan.volumes.map((_,index)=>{
+    const state=selectTranslationVolume(plan,index);
+    state.translations=state.article.parts.map(part=>articleTranslationParagraphs(state.article,part)
+      .map(({start,end,source})=>({start,end,source,translation:'译文'+index})));
+    return state;
+  });
+  (plugin as any).translateVolume = (plan:unknown,index:number)=>calls.push(['translate',index]);
+  plugin.translationLibrary.remember(b);
+  view.renderArticleTranslation(b);
+  assert.match(document.body.textContent!,/本次已完成 1\/2 篇/);
+  assert.ok(!button('通读全文') && !button('导出全文译文'));
+  assert.ok(button('导出本篇译文'));
+  button('翻译第 1 篇').click();
+  assert.deepEqual(calls,[['translate',0]]);
+  button('查看分篇').click();
+  assert.ok(button('查看第 2 篇') && button('翻译第 1 篇'));
+  await button('查看第 2 篇').onclick!(new (domEvent(document))('click') as any);
+  assert.equal(calls.at(-1)![0],'history');
+  assert.ok(button('阅读本篇'));
+  plugin.translationLibrary.remember(a);
+  view.renderArticleTranslation(a);
+  assert.ok(!button('翻译第 2 篇'));
+  button('通读全文').click();
+  button('导出全文译文').click();
+  button('导出本篇译文').click();
+  assert.deepEqual(calls.slice(-3),[['reader',[a,b]],['export',[a,b]],['export',a]]);
+  plugin.translationLibrary.forget(b);
+  view.renderArticleTranslation(a);
+  assert.ok(!button('导出全文译文'));
+  assert.ok(button('翻译第 2 篇'));
 });

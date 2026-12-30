@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {build} from 'esbuild';
 import {ResultCache} from '../src/result-cache';
 import {snapshot} from '../src/core';
-import {articleTranslationFinished, type ArticleTranslation} from '../src/article-translation';
+import {articleTranslationFinished, planArticleTranslation, type ArticleTranslation} from '../src/article-translation';
 import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
 import {planArticleSummary} from '../src/article-summary';
 
@@ -23,7 +23,11 @@ function workflow() {
     Plugin: class {app=app;}, ItemView:class {}, PluginSettingTab:class {},
     Notice:class {constructor(text:string){notices.push(text);}},
     requestUrl:async ({body}:{body:string}) => {
-      const {paragraphs} = JSON.parse(JSON.parse(body).messages[1].content);
+      const messages = JSON.parse(body).messages;
+      assert.equal(messages.length,2);
+      const payload = JSON.parse(messages[1].content);
+      assert.deepEqual(Object.keys(payload),['paragraphs']);
+      const {paragraphs} = payload;
       requests.push(paragraphs.map((p:any)=>p.text));
       doc.onRequest();
       const translations = paragraphs.map(({id,text}:any)=>({id,translation:'中文'+text}));
@@ -154,4 +158,38 @@ test('export verifies its own source when the active tab is a reader, blocks dup
   assert.equal(files.size,1);
   assert.match(notices.at(-1)!,/已修改/);
   assert.equal(requests.length,before);
+});
+
+test('4800-word first volume never sends the next chapter, and local merging adds no requests or source writes',async()=>{
+  const {plugin,doc,requests,output}=workflow();
+  const files=new Map<string,string>();
+  plugin.app.vault={
+    getAbstractFileByPath:(name:string)=>files.has(name)?{}:null,
+    create:async(name:string,contents:string)=>files.set(name,contents),
+  };
+  doc.source=Array.from({length:6},(_,i)=>'## Chapter '+i+'\n\n'+('word '.repeat(960).trim())).join('\n\n');
+  const plan=planArticleTranslation(planArticleSummary(path,doc.source));
+  assert.equal(plan.volumes.length,2);
+  assert.equal(plan.volumes[0].words,4805);
+  await plugin.translateVolume(plan,0);
+  const first=output.at(-1)!.state;
+  assert.ok(articleTranslationFinished(first));
+  assert.ok(!plugin.translationLibrary.completed(first));
+  assert.equal(requests.length,5);
+  requests.forEach((batch,i)=>assert.deepEqual(batch,['Chapter '+i,'word '.repeat(960).trim()]));
+  await plugin.translateVolume(plan,1);
+  assert.deepEqual(requests[5],['Chapter 5','word '.repeat(960).trim()]);
+  const last=output.at(-1)!.state;
+  const all=plugin.translationLibrary.completed(last);
+  assert.deepEqual(all.map((item:ArticleTranslation)=>item.article.batch!.index),[0,1]);
+  await plugin.exportTranslation(all);
+  const saved=files.get('a - 译文.md')!;
+  assert.deepEqual(saved.match(/中文Chapter \d/g),Array.from({length:6},(_,i)=>'中文Chapter '+i));
+  assert.equal(doc.writes,0);
+  const inserted=await plugin.writeArticleTranslation(last,false);
+  assert.ok(plugin.translationLibrary.completed(inserted.state));
+  const undone=await plugin.writeArticleTranslation(inserted.state,true);
+  assert.ok(plugin.translationLibrary.completed(undone.state));
+  assert.equal(requests.length,6);
+  assert.equal(doc.source,plan.article.source);
 });

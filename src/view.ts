@@ -386,8 +386,14 @@ export class DigestView extends ItemView {
     el.createEl('p', {text:`正文约 ${plan.words.toLocaleString()} 个英文词，按原文顺序分为 ${plan.volumes.length} 篇。每篇最多 ${MAX_TRANSLATION_WORDS.toLocaleString()} 词或 ${MAX_TRANSLATION_BATCHES} 批，只翻译你选择的篇目。`});
     for (const [index, volume] of plan.volumes.entries()) {
       const row = el.createDiv({cls:'note-digest-paragraph'});
-      const button = row.createEl('button', {text:`翻译第 ${index + 1} 篇`});
-      button.onclick = () => { void this.plugin.translateVolume(plan, index); };
+      const saved = this.plugin.translationLibrary.savedVolume(plan, index);
+      const button = row.createEl('button', {text:`${saved ? '查看' : '翻译'}第 ${index + 1} 篇`});
+      button.onclick = async () => {
+        if (!saved) return this.plugin.translateVolume(plan, index);
+        if (await this.plugin.restoreResultFromHistory(saved.article) && button.isConnected) {
+          this.renderArticleTranslation(saved);
+        }
+      };
       row.createEl('p', {text:`${volume.words.toLocaleString()} 词 · ${volume.batches.length} 批 · ${volume.label}`, cls:'note-digest-muted'});
     }
   }
@@ -442,6 +448,14 @@ export class DigestView extends ItemView {
     if (busy) {
       actions.createEl('button', {text:'停止翻译'}).onclick = () => this.plugin.stopArticleTranslation();
     } else {
+      if (article.batch && !article.selection) {
+        const library = this.plugin.translationLibrary;
+        const count = library.progress(state);
+        progress.textContent += complete && !count ? ' · 请单篇导出，本次未保留合并所需的结果' :
+          ` · 本次已完成 ${count}/${article.batch.total} 篇`;
+        const all = library.completed(state);
+        if (all) this.renderReadingActions(actions.createDiv({cls:'note-digest-full-translation'}), all);
+      }
       if (complete) this.renderReadingActions(actions, state);
       if (articlePartIsLocated(article)) {
         const undo = !!savedTranslationGroup(article);
@@ -456,10 +470,15 @@ export class DigestView extends ItemView {
         };
       }
       if (article.batch) {
-        actions.createEl('button', {text:'查看分篇'}).onclick = () => {
+        const plan = () => {
           const whole = article.selection ? planSelectedSummary(article.selection, 'translation') : planArticleSummary(article.path, article.source);
-          this.renderTranslationPlan(planArticleTranslation(whole));
+          return planArticleTranslation(whole);
         };
+        const next = complete && !article.selection ? this.plugin.translationLibrary.nextMissing(state) : undefined;
+        if (next !== undefined) actions.createEl('button', {text:`翻译第 ${next + 1} 篇`}).onclick = () => {
+          void this.plugin.translateVolume(plan(), next);
+        };
+        actions.createEl('button', {text:'查看分篇'}).onclick = () => this.renderTranslationPlan(plan());
       }
     }
     errors.forEach((error, index) => {
@@ -487,13 +506,15 @@ export class DigestView extends ItemView {
     this.translationDisplay = display;
   }
   private renderReadingActions(actions: HTMLElement, target: TranslationSource): void {
-    const article = 'article' in target ? target.article : target[0].article;
-    const read = actions.createEl('button', {text:'双语阅读', cls:'mod-cta', attr:{title:'在新标签页切换左右对照、上下对照或仅看译文'}});
+    const merged = !('article' in target);
+    const article = merged ? target[0].article : target.article;
+    const read = actions.createEl('button', {text:merged ? '通读全文' : article.batch ? '阅读本篇' : '双语阅读',
+      cls:article.batch && !merged ? '' : 'mod-cta', attr:{title:'在新标签页切换左右对照、上下对照或仅看译文'}});
     read.onclick = async () => {
       read.disabled = true;
       try { await this.plugin.openTranslationReader(target); } finally { read.disabled = false; }
     };
-    const label = article.path ? (article.batch ? '导出本篇译文' : '导出纯译文') : '复制译文';
+    const label = merged ? '导出全文译文' : !article.path ? '复制译文' : article.batch ? '导出本篇译文' : '导出纯译文';
     const save = actions.createEl('button', {text:label, attr:{title:article.path ? '在原文目录新建仅含译文的 Markdown 笔记' : '复制中文段落'}});
     save.onclick = async () => {
       save.disabled = true;
