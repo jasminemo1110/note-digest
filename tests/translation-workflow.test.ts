@@ -125,14 +125,14 @@ test('a new operation while verifying a batch write invalidates the previous cli
 });
 
 test('a damaged translation marker prevents any request containing generated or edited notes',async()=>{
-  const {plugin,doc,requests,output}=workflow();
+  const {plugin,doc,requests,output,notices}=workflow();
   await plugin.translateCurrentArticle();
   await plugin.writeArticleTranslation(output.at(-1)!.state,false);
   requests.length=0;
   doc.source=doc.source.replace('|paragraph]- 译文','|paragraph]- 私人批注');
   await plugin.translateCurrentArticle();
   assert.equal(requests.length,0);
-  assert.match(output.at(-1)!.status!, /标记不完整/);
+  assert.match(notices.at(-1)!, /标记不完整/);
 });
 
 test('export verifies its own source when the active tab is a reader, blocks duplicate clicks and rejects stale results',async()=>{
@@ -192,4 +192,28 @@ test('4800-word first volume never sends the next chapter, and local merging add
   assert.ok(plugin.translationLibrary.completed(undone.state));
   assert.equal(requests.length,6);
   assert.equal(doc.source,plan.article.source);
+});
+
+test('removing the old overview after Digest allows one atomic save against the latest article, without another request',async()=>{
+  const {plugin,doc,requests}=workflow();
+  const original='---\ntags: [read]\n---\n'+source;
+  doc.source=original;
+  const old=await plugin.saveOverview({...planArticleSummary(path,original),overview:'旧摘要'});
+  const newer={...planArticleSummary(path,old.article.source),overview:'新版摘要'};
+  doc.source=original;
+  const result=await plugin.saveOverview(newer);
+  assert.equal(result.article.source,doc.source);
+  assert.match(doc.source,/新版摘要/);
+  assert.doesNotMatch(doc.source,/旧摘要/);
+  assert.equal(doc.source.slice(result.article.parts[0].start).trim(),source);
+  assert.equal((await plugin.saveOverview(newer)).receipt,undefined);
+  doc.source=original.replace('Read this','Do not read this');
+  await assert.rejects(plugin.saveOverview(newer),/原文已修改/);
+  assert.ok(!doc.source.includes('新版摘要'));
+  const update=plugin.storage.update;
+  doc.source=original;
+  plugin.storage.update=async (...args:any[])=>{doc.source+=' AFTER'; await update(...args);};
+  await assert.rejects(plugin.saveOverview(newer),/再次变化/);
+  assert.equal(doc.source,original+' AFTER');
+  assert.equal(requests.length,0);
 });

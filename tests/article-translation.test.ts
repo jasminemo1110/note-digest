@@ -180,6 +180,6 @@ test('selections retain their exact scope including pathless sidebar text and sk
     const result = await translateArticle(state, 'test', transport, request);
     assert.ok(articleTranslationFinished(result));
   }
-  // Sidebar text is already rendered, so a literal leading # there remains part of the selection.
-  assert.deepEqual(requests, [['One.'], ['Second', 'Two.'], ['# Second', 'Two.']]);
+  // Identical sentences from a different selection context have independent cache entries.
+  assert.deepEqual(requests, [['One.'], ['Second', 'Two.'], ['One.'], ['# Second', 'Two.']]);
 });

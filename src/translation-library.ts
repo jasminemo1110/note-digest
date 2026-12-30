@@ -16,7 +16,7 @@ function volumeOf({article}: ArticleTranslation) {
 
 function bookFor({article}: ArticleTranslation): Book | undefined {
   try {
-    const plan = planArticleTranslation(planArticleSummary(article.path, article.source));
+    const plan = planArticleTranslation(planArticleSummary(article.path, article.source, article.omitted));
     if (plan.volumes.length === article.batch?.total) return {plan, volumes:new Map()};
   } catch {
     // An obsolete plan must not interfere with reading or saving the current volume.
@@ -77,7 +77,8 @@ export class TranslationLibrary {
     const batch = volumeOf(state);
     const {path,source} = state.article;
     const book = this.books.get(path);
-    if (!batch || !book || source !== book.plan.article.source || batch.total !== book.plan.volumes.length) return;
+    if (!batch || !book || source !== book.plan.article.source ||
+        JSON.stringify(state.article.omitted) !== JSON.stringify(book.plan.article.omitted) || batch.total !== book.plan.volumes.length) return;
     this.books.delete(path);
     this.books.set(path, book);
     return book;
@@ -123,7 +124,7 @@ export class TranslationLibrary {
   savedVolume(plan: TranslationPlan, index: number): ArticleTranslation | undefined {
     const book = this.books.get(plan.article.path);
     if (!book || plan.article.selection || plan.article.source !== book.plan.article.source ||
-        plan.volumes.length !== book.plan.volumes.length) return;
+        JSON.stringify(plan.article.omitted) !== JSON.stringify(book.plan.article.omitted) || plan.volumes.length !== book.plan.volumes.length) return;
     return book.volumes.get(index);
   }
 

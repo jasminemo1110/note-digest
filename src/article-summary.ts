@@ -14,6 +14,7 @@ export interface DigestBatch { parts: ArticlePart[]; label?: string }
 export interface ArticleSummary {
   path: string;
   source: string;
+  omitted?: ArticlePart[];
   selection?: SelectionSnapshot | SidebarSelection;
   parts: ArticlePart[];
   supplements?: ArticleSupplement[];
@@ -23,20 +24,29 @@ export interface ArticleSummary {
   batch?: {index: number; total: number; label?: string};
 }
 
-export function planArticleSummary(path: string, source: string): ArticleSummary {
+// The text for analysis omits an inline note, but the note must stay attached to the same
+// word when a translated paragraph is inserted immediately after it.
+function afterInline(offset:number, source:string, omitted?:ArticlePart[]):number {
+  for (const span of omitted ?? []) {
+    if (span.start===offset && (source[offset]==='（' || source.startsWith('%%',offset))) offset=span.end;
+  }
+  return offset;
+}
+
+export function planArticleSummary(path: string, source: string, omitted?: ArticlePart[]): ArticleSummary {
   const body = articleBody(source);
-  const reading = readingProjection(source, articleStart(source), body.length, body);
+  const reading = readingProjection(source, articleStart(source), body.length, body, omitted);
   const blocks = parseMarkdown(reading.text).children;
   const supplements = supplementalParts(reading.text, blocks);
   const text = reading.text.slice(0, supplements[0]?.start);
   const mainBlocks = blocks.filter(node => node.position!.start.offset! < text.length);
   const parts = planParts(text, mainBlocks);
   const locate = ({start, end}: ArticlePart) => ({
-    start: reading.sourceOffset(start, 'start'), end: reading.sourceOffset(end, 'end'),
+    start: reading.sourceOffset(start, 'start'), end: afterInline(reading.sourceOffset(end, 'end'),source,omitted),
   });
   const located = parts.map(locate);
   const batches = parts.length > MAX_SECTIONS ? planBatches(text, mainBlocks, parts, located) : undefined;
-  return {path, source, parts: located, sections: [], ...(batches && {batches}),
+  return {path, source, ...(omitted?.length && {omitted}), parts: located, sections: [], ...(batches && {batches}),
     ...(supplements.length && {supplements: supplements.map(part => ({...part, ...locate(part)}))})};
 }
 
@@ -220,7 +230,7 @@ export function sectionAt(article: ArticleSummary, index: number): ArticlePart {
 }
 
 export function sectionSource(article: ArticleSummary, part: ArticlePart) {
-  return readingProjection(article.source, part.start, part.end);
+  return readingProjection(article.source, part.start, part.end, article.source, article.omitted);
 }
 
 /** Keep the display, AI request, and write offsets tied to the same local paragraphs. */
@@ -244,7 +254,7 @@ export function articleTranslationParagraphs(article: ArticleSummary, part: Arti
     const contentLength = raw.trimEnd().length;
     const trailingSpaces = raw.slice(contentLength).match(/^[ \t]*/)![0].length;
     return [{source, start: sourceOffset(start, 'start'), end: sourceOffset(end, 'end'),
-      insertionOffset: sourceOffset(start + contentLength + trailingSpaces, 'end')}];
+      insertionOffset: afterInline(sourceOffset(start + contentLength + trailingSpaces, 'end'),article.source,article.omitted)}];
   });
 }
 
@@ -277,6 +287,8 @@ export function rebaseAfterOverview(article: ArticleSummary, receipt: InsertionR
     const shift = <T extends ArticlePart>(part: T) => ({...part, start: part.start + receipt.length, end: part.end + receipt.length});
     return {...article, source: receipt.after, parts: article.parts.map(shift),
       ...(article.supplements && {supplements: article.supplements.map(shift)}),
+      ...(article.omitted && {omitted:article.omitted.map(shift)}),
+      ...(article.batches && {batches:article.batches.map(batch=>({...batch,parts:batch.parts.map(shift)}))}),
       selection: selection && 'path' in selection ? rebaseSelectionAfterInsertion(selection, receipt) ?? selection : selection};
   }
   return 'path' in selection ? {...article, selection: {...selection, source: receipt.after}} : article;

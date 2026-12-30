@@ -25,6 +25,8 @@
 - src/pdf-page.ts：识别查看器的当前页，并按同页文字的排列复原段落。
 - src/pdf-highlights.ts：按已渲染的 PDF 文字层恢复收藏高亮，并显示短暂的跳转提示。
 - src/article-summary.ts：全文摘要的本地分节与原文偏移。
+- src/article-scope.ts 和 src/article-scope-dialog.ts：全文正文范围、批注核对、用户选择的本地复用与摘要重新定位。
+- src/saved-paragraphs.ts：核对旧版译文组的来源、位置和完整性，在本地恢复可复用的译文。
 - src/article-translation.ts：长选区和全文翻译的本地分篇、请求分批、进度、缓存与重试。
 - src/section-translation.ts：构建分节、选区、分篇和全文译文的写入与撤销，核对生成区块、原文和 Markdown 结构。
 - src/translation-library.ts：在本次运行中按来源快照暂存已完成的全文分篇。仅在本插件写入或撤销成功并校验改动后重算段落位置。合并只读本地结果，不发起翻译请求。

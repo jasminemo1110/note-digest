@@ -4,7 +4,8 @@ export const LEARNING_HEADING = '## Note Digest 学习笔记';
 export const SUMMARY_CALLOUT = 'note-digest-summary';
 export const SUMMARY_START = '<!-- note-digest:summary -->';
 export const SUMMARY_END = '<!-- note-digest:summary-end -->';
-const summaryBlock = /^([ \t\r\n]*)<!-- note-digest:summary -->[ \t]*\r?\n\r?\n> \[!note-digest-summary\]\+ [^\r\n]+\r?\n(?:>[^\r\n]*\r?\n)+\r?\n<!-- note-digest:summary-end -->[ \t]*(?:\r?\n|$)/;
+// A user can add a preface above a summary or delete just the visible callout in Live Preview.
+const summaryBlock = /^<!-- note-digest:summary -->[ \t]*\r?\n(?:[ \t]*\r?\n)*(?:> \[!note-digest-summary\][+-]? [^\r\n]+\r?\n(?:>[^\r\n]*\r?\n)*(?:[ \t]*\r?\n)*)?<!-- note-digest:summary-end -->[ \t]*(?:\r?\n|$)/gm;
 export const SECTION_TRANSLATION_CALLOUT = 'note-digest-translation';
 const sectionTranslationBlock = /(?<nl>\r?\n)\k<nl><!-- note-digest:section-translation:(?<length>\d{1,8})(?::(?<paragraph>\d{1,8})\/(?<total>\d{1,8}))?:(?<digest>[0-9a-f]{64})(?::(?<group>(?:whole|volume|selection)-[0-9a-f]{32}))? -->\k<nl>\k<nl>(?<content>> \[!note-digest-translation(?:\|paragraph)?\]-? (?:本节译文|译文)(?:\k<nl>>[^\r\n]*)*)\k<nl>\k<nl><!-- note-digest:section-translation-end -->\k<nl>\k<nl>/g;
 
@@ -18,7 +19,7 @@ export function sectionTranslationRanges(source: string) {
 
 // Short selections have no section digest and must never be removed by a section undo.
 const selectionTranslationBlock = /(?<nl>\r?\n)\k<nl>> \[!note-digest-translation\|selection\]- 译文(?:\k<nl>> [^\r\n]*)+\k<nl>\k<nl>/g;
-function translationRanges(source: string) {
+export function translationRanges(source: string) {
   const short = [...source.matchAll(selectionTranslationBlock)].map(match => ({
     start: match.index, end: match.index + match[0].length,
   }));
@@ -33,9 +34,19 @@ export function assertNoBrokenTranslation(text: string): void {
 }
 
 /** Omit saved translations for AI and section planning, with offsets back to the real note. */
-export function readingProjection(source: string, start: number, end: number, body = source) {
-  const omitted = translationRanges(source).filter(range => range.end > start && range.start < end)
-    .map(range => ({start: Math.max(start, range.start), end: Math.min(end, range.end)}));
+export function readingProjection(source: string, start: number, end: number, body = source,
+    extra: readonly {start:number;end:number}[] = []) {
+  const omitted = [...translationRanges(source), ...savedSummaryRanges(source), ...extra]
+    .filter(range => range.end > start && range.start < end)
+    .map(range => ({start: Math.max(start, range.start), end: Math.min(end, range.end)}))
+    .sort((a,b) => a.start-b.start || b.end-a.end);
+  // A private annotation can span a generated block. Count each removed character once.
+  let n = 0;
+  for (const range of omitted) {
+    if (n && range.start < omitted[n - 1].end) omitted[n - 1].end = Math.max(omitted[n - 1].end, range.end);
+    else omitted[n++] = range;
+  }
+  omitted.length = n;
   let cursor = start;
   const pieces: string[] = [];
   for (const range of omitted) {
@@ -62,17 +73,17 @@ export function frontmatterEnd(source: string): number {
 }
 
 export function savedSummaryRanges(source: string): {start: number; end: number}[] {
-  const ranges = [];
-  let cursor = frontmatterEnd(source);
-  for (let match = summaryBlock.exec(source.slice(cursor)); match; match = summaryBlock.exec(source.slice(cursor))) {
-    ranges.push({start: cursor + match[1].length, end: cursor + match[0].length});
-    cursor += match[0].length;
-  }
-  return ranges;
+  const start = frontmatterEnd(source);
+  return [...source.slice(start).matchAll(summaryBlock)].map(match =>
+    ({start:start + match.index, end:start + match.index + match[0].length}));
 }
 
 export function articleStart(source: string): number {
-  const prefix = savedSummaryRanges(source).at(-1)?.end ?? frontmatterEnd(source);
+  let prefix = frontmatterEnd(source);
+  for (const range of savedSummaryRanges(source)) {
+    if (source.slice(prefix, range.start).trim()) break;
+    prefix = range.end;
+  }
   return prefix + (source.slice(prefix).match(/^(?:[ \t]*\r?\n)*/)?.[0].length ?? 0);
 }
 

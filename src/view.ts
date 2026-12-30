@@ -471,7 +471,7 @@ export class DigestView extends ItemView {
       }
       if (article.batch) {
         const plan = () => {
-          const whole = article.selection ? planSelectedSummary(article.selection, 'translation') : planArticleSummary(article.path, article.source);
+          const whole = article.selection ? planSelectedSummary(article.selection, 'translation') : planArticleSummary(article.path, article.source, article.omitted);
           return planArticleTranslation(whole);
         };
         const next = complete && !article.selection ? this.plugin.translationLibrary.nextMissing(state) : undefined;
@@ -773,6 +773,8 @@ export class DigestView extends ItemView {
       try {
         const saved = await this.plugin.saveOverview(article);
         if (revision !== this.renderRevision) return;
+        if (this.selectionView && 'source' in this.selectionView &&
+            this.selectionView.source !== (saved.receipt?.before ?? saved.article.source)) this.selectionView = undefined;
         if (saved.receipt && this.selectionView && 'source' in this.selectionView) {
           this.selectionView = rebaseSelectionAfterInsertion(this.selectionView, saved.receipt) ?? this.selectionView;
         }

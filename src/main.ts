@@ -1,7 +1,7 @@
 import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
 import { cachedArticleOverview, digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs, translatePdfPage } from './provider';
-import { articleFileSource, articleFinished, overviewInsertion, planArticleSummary, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
+import { articleTranslationParagraphs, articleFileSource, articleFinished, overviewInsertion, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
 import { DigestView, VIEW_TYPE } from './view';
@@ -16,6 +16,9 @@ import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, 
 import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
 import { requestCodexCalloutTitle } from './codex-callout-title';
+import { articleForReading, rememberArticleInline, restoreOverview } from './article-scope';
+import { reviewArticleScope } from './article-scope-dialog';
+import { savedParagraphs } from './saved-paragraphs';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
@@ -78,6 +81,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (!checking) void this.translateCurrentArticle();
       return true;
     }});
+    this.addCommand({ id:'review-article-scope', name:'核对文章正文与中文批注', callback: () => { void this.checkReadingScope(); } });
     this.addCommand({ id: 'summarize-article', name: 'Digest 全文', callback: () => { void this.summarizeCurrentArticle(); } });
     for (const expanded of [true, false]) {
       this.addCommand({
@@ -729,6 +733,18 @@ export default class NoteDigestPlugin extends Plugin {
     } finally { this.exporting.delete(path); }
   }
 
+  private async checkReadingScope(): Promise<void> {
+    try {
+      const file=this.app.workspace.getActiveFile();
+      if (!file || file.extension!=='md' || this.collection.isLearningNote(file.path)) throw new Error('请先打开 Markdown 原文。');
+      const path=file.path;
+      const source=await this.storage.read(path);
+      if (source==null) throw new Error('无法读取原文。');
+      const plan=await articleForReading(path,source,this.resultCache,reviewArticleScope(this.app),true);
+      if (plan) new Notice('已在本机核对正文范围。再次打开全文操作即可使用，不会自动请求 AI。');
+    } catch (error) { new Notice(error instanceof Error ? error.message : '无法核对正文。'); }
+  }
+
   translateCurrentArticle(): Promise<void> {
     return this.showArticleTranslation({}, 'new');
   }
@@ -773,7 +789,10 @@ export default class NoteDigestPlugin extends Plugin {
       };
       verify(source);
       if (!state) {
-        const article = selection ? planSelectedSummary(selection, 'translation') : planArticleSummary(path, source!);
+        const article = selection ? planSelectedSummary(selection, 'translation') :
+          await articleForReading(path,source!,this.resultCache,reviewArticleScope(this.app));
+        if (!article || !current()) return;
+        if (!selection) verify(await this.storage.read(path));
         const plan = planArticleTranslation(article);
         if (plan.volumes.length > 1) {
           panel.renderTranslationPlan(plan);
@@ -866,7 +885,10 @@ export default class NoteDigestPlugin extends Plugin {
         stale = true;
         throw new Error('原文已修改，请重新选择或打开 Digest。');
       }
-      const plan = batch?.article.batches ? batch.article : selection ? planSelectedSummary(selection) : planArticleSummary(path, source!);
+      const plan = batch?.article.batches ? batch.article : selection ? planSelectedSummary(selection) :
+        await articleForReading(path,source!,this.resultCache,reviewArticleScope(this.app));
+      if (!plan) return;
+      checkActive();
       if (plan.batches && !batch) {
         panel.renderArticleBatchPlan(plan);
         return;
@@ -932,8 +954,14 @@ export default class NoteDigestPlugin extends Plugin {
       const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
       const result: ParagraphTranslation[] = [];
       const chunks = translationChunks(article, sectionAt(article, index));
+      const stored = !regenerate && await savedParagraphs(article);
       for (const chunk of chunks) {
         if (!current()) return;
+        const local = stored && articleTranslationParagraphs(article,chunk).map(row=>stored.get(row.start));
+        if (local && local.length && local.every(row=>row !== undefined)) {
+          result.push(...local);
+          continue;
+        }
         result.push(...await translateArticlePart(article, chunk, key ?? '', requestUrl, {
           cache: this.resultCache, regenerate,
           onRequest: () => {
@@ -1000,10 +1028,27 @@ export default class NoteDigestPlugin extends Plugin {
     }
   }
   async saveOverview(article: ArticleSummary): Promise<{article: ArticleSummary; receipt?: InsertionReceipt}> {
-    await this.checkArticleSource(article);
+    const generation=this.generation;
+    const path=article.path;
+    const verify=()=>{
+      if (this.stopped || generation!==this.generation || this.app.workspace.getActiveFile()?.path!==path) {
+        throw new Error('当前文章或操作已变化，未改动笔记。');
+      }
+    };
+    verify();
+    const source=await this.storage.read(path);
+    verify();
+    if (source==null) throw new Error('找不到原文。');
+    if (source!==articleFileSource(article)) {
+      if (article.selection) throw new Error('原文已修改，请重新选择。');
+      const fresh=await articleForReading(path,source,this.resultCache,reviewArticleScope(this.app));
+      if (!fresh) throw new Error('已取消，未改动笔记。');
+      article=restoreOverview(article,fresh);
+    }
     let receipt: InsertionReceipt | undefined;
-    await this.storage.update(article.path, current => {
-      if (current === null) throw new Error('找不到原文。');
+    await this.storage.update(path, current => {
+      verify();
+      if (current !== source) throw new Error('写入前原文再次变化，请重试。');
       receipt = overviewInsertion(current, article);
       return receipt?.after ?? current;
     });
@@ -1238,7 +1283,9 @@ export default class NoteDigestPlugin extends Plugin {
     }
   }
   async insert(selection: SelectionSnapshot, translation: string, mode: 'below' | 'inline'): Promise<InsertionReceipt | undefined> {
-    return this.writeSelection(selection, current => translationInsertion(current, selection, translation, mode), '已添加到原文。');
+    const receipt=await this.writeSelection(selection, current => translationInsertion(current, selection, translation, mode), '已添加到原文。');
+    if (receipt && mode==='inline') await rememberArticleInline(this.resultCache,receipt).catch(()=>{});
+    return receipt;
   }
   async undoWordAnnotation(selection: SelectionSnapshot, original: SelectionSnapshot, removed: InsertionReceipt,
     kept?: {text: string; receipt: InsertionReceipt}) {

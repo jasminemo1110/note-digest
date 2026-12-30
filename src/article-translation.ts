@@ -1,7 +1,8 @@
 import { assertNoBrokenTranslation } from './anchors';
 import { articleTranslationParagraphs, sectionSource, type ArticlePart, type ArticleSummary } from './article-summary';
-import { cachedArticleParagraphs, translateArticleParagraphs, type Transport } from './provider';
+import { cachedArticleParagraphs, translateArticleParagraphs, translationContext, type Transport } from './provider';
 import type { ParagraphTranslation } from './reading-layout';
+import { savedParagraphs } from './saved-paragraphs';
 import type { ResultCache } from './result-cache';
 
 export const MAX_TRANSLATION_WORDS = 5000;
@@ -72,6 +73,7 @@ export function selectTranslationVolume(plan: TranslationPlan, index = 0): Artic
   const {path, source, selection} = plan.article;
   const {parts, label, words, batches, paragraphCounts} = volume;
   const article: ArticleSummary = {path, source, parts, sections: [], ...(selection && {selection}),
+    ...(plan.article.omitted && {omitted:plan.article.omitted}),
     ...(plan.volumes.length > 1 && {batch: {index, total: plan.volumes.length, label}})};
   return {article, words, batches, paragraphCounts, translations: parts.map(() => null), failures: {}};
 }
@@ -115,25 +117,39 @@ export async function translateArticle(state: ArticleTranslation, key: string, t
   }
   await checkCurrent();
   onProgress(snapshot());
+  const scope = await translationContext(article);
+  const saved = regenerate ? new Map<number,ParagraphTranslation>() : await savedParagraphs(article);
   for (const [index, {first, count}] of batches.entries()) {
     if (retry !== undefined && retry !== index) continue;
     const end = first + count;
     if (translations.slice(first, end).every(Boolean)) continue;
     const sections = article.parts.slice(first, end).map(part => articleTranslationParagraphs(article, part));
-    let rows: ParagraphTranslation[] | undefined;
-    // Dense headings may have no blank line between them. Flatten the original paragraph lists,
-    // preserving every source range, even when several sections share one request.
-    if (count > 1 && !pending.has(index)) {
-      rows = await cachedArticleParagraphs(sections.flat(), cache);
-      if (rows) {
-        // A complete result may have become available since a partially cached batch failed.
+    const flat = sections.flat();
+    // A verified saved paragraph belongs to its source position, even if this request groups
+    // multiple sections. Never send its Chinese text, or silently overwrite its note.
+    const known = new Map<number,ParagraphTranslation>();
+    if (!pending.has(index)) {
+      const cached = await cachedArticleParagraphs(flat,cache,scope);
+      if (cached) {
+        for (const row of cached) known.set(row.start,row);
         translations.fill(null, first, end);
-      } else {
-        const cached = await Promise.all(sections.map(section => cachedArticleParagraphs(section, cache)));
-        cached.forEach((result, i) => { if (result) translations[first + i] = result; });
+      } else if (count>1) {
+        const partial = await Promise.all(sections.map(section=>cachedArticleParagraphs(section,cache,scope)));
+        for (const rows of partial) for (const row of rows ?? []) known.set(row.start,row);
+      }
+      for (const row of flat) {
+        const prior = saved.get(row.start);
+        if (prior && row.end===prior.end && row.source===prior.source) known.set(row.start,prior);
       }
     }
-    const missing = sections.flatMap((section, i) => translations[first + i] ? [] : section);
+    const fillKnown = () => sections.forEach((section,i)=>{
+      if (translations[first+i]) return;
+      const complete = section.map(row=>known.get(row.start));
+      if (complete.every(row=>row !== undefined)) translations[first+i]=complete;
+    });
+    fillKnown();
+    const missing = sections.flatMap((section,i)=>translations[first+i] ? [] : section.filter(row=>!known.has(row.start)));
+    let rows: ParagraphTranslation[] | undefined;
     let stop = false;
     if (!rows && missing.length) {
       let verificationFailure: unknown;
@@ -146,7 +162,7 @@ export async function translateArticle(state: ArticleTranslation, key: string, t
         return response;
       };
       try {
-        rows = await translateArticleParagraphs(missing, key, guarded, {cache, regenerate: pending.has(index)});
+        rows = await translateArticleParagraphs(missing, key, guarded, scope, {cache, regenerate: pending.has(index)});
       } catch (error) {
         // The provider sanitizes transport errors, but a local source check must abort the job.
         if (verificationFailure !== undefined) throw verificationFailure;
@@ -156,13 +172,8 @@ export async function translateArticle(state: ArticleTranslation, key: string, t
     }
     await checkCurrent();
     if (rows) {
-      let cursor = 0;
-      for (let i = first; i < end; i++) {
-        if (translations[i]) continue;
-        const next = cursor + sections[i - first].length;
-        translations[i] = rows.slice(cursor, next);
-        cursor = next;
-      }
+      for (const row of rows) known.set(row.start,row);
+      fillKnown();
     }
     if (rows || !missing.length) {
       pending.delete(index);

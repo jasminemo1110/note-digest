@@ -7,7 +7,7 @@ import type { ParagraphTranslation } from './reading-layout';
 export type TranslationSource = ArticleTranslation | readonly ArticleTranslation[];
 
 function sameScope(a: ArticleSummary, b: ArticleSummary) {
-  if (a.path !== b.path || a.source !== b.source || articleFileSource(a) !== articleFileSource(b)) return false;
+  if (JSON.stringify(a.omitted) !== JSON.stringify(b.omitted) || a.path !== b.path || a.source !== b.source || articleFileSource(a) !== articleFileSource(b)) return false;
   const first = a.selection, second = b.selection;
   if (!first || !second) return first === second;
   if (first.text !== second.text) return false;
@@ -22,7 +22,7 @@ function checkedRows(states: TranslationSource) {
   const items = 'article' in states ? [states] : [...states];
   if (!items.length) throw new Error('没有可以导出的译文。');
   const {article} = items[0];
-  const whole = article.selection ? planSelectedSummary(article.selection, 'translation') : planArticleSummary(article.path, article.source);
+  const whole = article.selection ? planSelectedSummary(article.selection, 'translation') : planArticleSummary(article.path, article.source, article.omitted);
   if (!sameScope(whole, article)) throw new Error('选区与原文不一致，请重新翻译。');
   const {volumes} = planArticleTranslation(whole);
   const all = !('article' in states);

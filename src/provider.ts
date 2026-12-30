@@ -3,7 +3,7 @@ import { articleTranslationParagraphs, MAX_SECTIONS, sectionSource, type Article
 import type { ResultCache, ResultRequest } from './result-cache';
 import type { PdfPageSource, PdfPageTranslation } from './pdf-page';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
-import { paragraphRanges } from './anchors';
+import { articleBody, articleStart, digestText, paragraphRanges, readingProjection } from './anchors';
 import { calloutTitlePrompt, validateGeneratedCalloutTitle, type CalloutTitleInput } from './claudian-title';
 export type Transport = (request: RequestUrlParam) => Promise<Pick<RequestUrlResponse, 'status' | 'json'>>;
 import { isEnglishWord, isExpressionTitle, locateContextExpression, MAX_COMMON_USAGES, MAX_DICTIONARY_SENSES, MAX_WORD_FAMILY, selectedContext, validateResult, type Action, type ContextExpression, type ContextSelection, type DigestResult, type SelectionSnapshot, type SourceLanguage } from './core';
@@ -171,14 +171,14 @@ ${explanationLanguageRule}` : '';
   return action === 'explain' && isEnglishWord(selection.text) ? supplementWord(result, key, requestUrl, options) : result;
 }
 
-const MODEL = 'deepseek-flash';
+export const MODEL = 'deepseek-flash';
 class ResultFormatError extends Error {
   constructor(message = 'AI 返回格式异常，请重试。') { super(message); }
 }
 class ContextMismatchError extends Error {
   constructor() { super('AI 未能依据已提供的原句解释，请重试。'); }
 }
-async function requestJson<T>(key: string, requestUrl: Transport, prompt: string, input: object,
+export async function requestJson<T>(key: string, requestUrl: Transport, prompt: string, input: object,
   validate: (value: unknown) => T, options?: ResultRequest,
   recovery?: {formatRetryPrompt?: string; contradictsContext?: (value: unknown) => boolean}): Promise<T> {
   const validated = (value: unknown): T => {
@@ -430,7 +430,8 @@ export async function summarizeArticle(article: ArticleSummary, key: string, tra
 
 export async function translateArticlePart(article: ArticleSummary, part: ArticlePart, key: string, transport: Transport,
   options?: ResultRequest): Promise<ParagraphTranslation[]> {
-  return translateArticleParagraphs(articleTranslationParagraphs(article, part), key, transport, options);
+  const scope = await translationContext(article);
+  return translateArticleParagraphs(articleTranslationParagraphs(article, part), key, transport, scope, options);
 }
 
 type SourceParagraph = Omit<ParagraphTranslation, 'translation'>;
@@ -446,18 +447,34 @@ function alignArticleRows(paragraphs: SourceParagraph[], result: ReturnType<type
   return paragraphs.map(({source, start, end}, index) => ({source, start, end, translation: result.translations[index].translation}));
 }
 
+/** Local cache identity only. Never include this data in the provider payload. */
+export async function translationContext(article: ArticleSummary) {
+  const {selection,source,path} = article;
+  const body = articleBody(source);
+  const context = selection ? ['selection',selection.text,selection.context] :
+    ['article',readingProjection(source,articleStart(source),body.length,body,article.omitted).text.trim().replace(/\r\n/g,'\n')];
+  return digestText(JSON.stringify([path,context]));
+}
+
+function translationKey(scope:string, paragraphs:SourceParagraph[]) {
+  return ['paragraphs-v2',MODEL,articlePrompt,scope,articleInput(paragraphs)];
+}
+
 /** Check an existing section before including its text in a larger request. */
-export async function cachedArticleParagraphs(paragraphs: SourceParagraph[], cache: ResultCache) {
-  const result = await cache.read([MODEL, articlePrompt, articleInput(paragraphs)],
+export async function cachedArticleParagraphs(paragraphs: SourceParagraph[], cache: ResultCache, scope:string) {
+  const result = await cache.read(translationKey(scope,paragraphs),
     value => validateAlignedTranslations(value, paragraphs.length));
   return result && alignArticleRows(paragraphs, result);
 }
 
 export async function translateArticleParagraphs(paragraphs: SourceParagraph[], key: string, transport: Transport,
-  options?: ResultRequest): Promise<ParagraphTranslation[]> {
+  scope:string, options?: ResultRequest): Promise<ParagraphTranslation[]> {
   if (!paragraphs.length) throw new Error('此节没有可翻译的文字。');
-  const translations = await requestJson(key, transport, articlePrompt, articleInput(paragraphs),
-    value => validateAlignedTranslations(value, paragraphs.length), options);
+  const validate = (value:unknown) => validateAlignedTranslations(value, paragraphs.length);
+  const request = () => fetchJson(key, transport, articlePrompt, articleInput(paragraphs));
+  const translations = options?.cache
+    ? await options.cache.run(translationKey(scope,paragraphs),validate,request,options)
+    : await requestJson(key,transport,articlePrompt,articleInput(paragraphs),validate,options);
   return alignArticleRows(paragraphs, translations);
 }
 
