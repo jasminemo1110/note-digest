@@ -1,10 +1,10 @@
 # Note Digest 项目约定
 
 ## 定位与边界
-- 独立 Obsidian 桌面插件，处理用户主动选择的 Markdown、PDF 文字层或侧栏文本，以及主动要求总结的 Markdown 文章；不依赖 X Digest 或 YouTube Digest 运行时。
+- 独立 Obsidian 桌面插件，处理用户主动选择的 Markdown、PDF 文字层或侧栏文本，以及主动要求总结或翻译的 Markdown 文章；不依赖 X Digest 或 YouTube Digest 运行时。
 - V1 英文 → 简体中文；语言策略保留日语扩展点，V2 再实现日语规则，不提前暴露未完成选项。
 - 阅读和 AI 结果默认缓存在当前仓库的 Obsidian 本地应用存储，缓存不参与跨设备同步。主动关闭会清除持久缓存，本次运行仍可在内存中复用。只有明确点击插入、收藏或生成笔记才允许写入笔记。
-- 不扫描全库发送 AI；选区操作只发送选区和有界上下文，全文摘要仅在用户主动触发后分节发送当前文章正文，排除顶部属性和文末学习区。
+- 不扫描全库发送 AI；选区操作只发送选区和有界上下文，全文摘要或全文翻译仅在用户主动触发后分批发送当前文章正文，排除顶部属性、已标记的生成译文、文首摘要和文末学习区。
 - API Key 通过 Obsidian SecretStorage 获取，data.json 仅存密钥名称；禁止日志、源码、测试夹具和导出包含真实密钥。
 - AI 输出不可信：结构与长度校验，界面用 textContent，写 Markdown 时转义。
 
@@ -24,6 +24,7 @@
 - src/pdf-page.ts：识别查看器的当前页，并按同页文字的排列复原段落。
 - src/pdf-highlights.ts：按已渲染的 PDF 文字层恢复收藏高亮，并显示短暂的跳转提示。
 - src/article-summary.ts：全文摘要的本地分节与原文偏移。
+- src/article-translation.ts：长选区和全文翻译的本地分篇、请求分批、进度、缓存与重试。
 - src/section-translation.ts：构建分节译文写入和撤销，核对生成区块、原文和 Markdown 结构。
 - src/translation-folds.ts：在当前 Markdown 视图开合译文，兼容旧框和滚动渲染，不改笔记。
 - src/reading-layout.ts：长选区判断、本地段落范围、结果展示规则。

@@ -1,6 +1,6 @@
 import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
-import { digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs, translatePdfPage } from './provider';
+import { cachedArticleOverview, digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs, translatePdfPage } from './provider';
 import { articleFileSource, articleFinished, overviewInsertion, planArticleSummary, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
@@ -17,6 +17,7 @@ import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
 import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
+import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { TranslationFolds } from './translation-folds';
 import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
@@ -38,6 +39,7 @@ export default class NoteDigestPlugin extends Plugin {
   private readonly translationFolds = new TranslationFolds();
   private stopped = false;
   private quoteBusy = false;
+  private articleJob?: {generation: number; path: string; full: boolean; stop: () => void};
   private summaryJob?: { generation: number; path: string; selection?: DigestSelection; batchIndex?: number; cancelled: boolean };
   private renderedSections = new WeakMap<HTMLElement, RenderedSection & {path: string}>();
   private selectionActions?: HTMLElement;
@@ -64,6 +66,12 @@ export default class NoteDigestPlugin extends Plugin {
     this.addRibbonIcon('book-open-text', '打开 Note Digest', () => { void this.openPanel(); });
     this.addCommand({ id: 'open-learning-panel', name: '打开学习侧栏', callback: () => { void this.openPanel(); } });
     this.addCommand({ id: 'digest-selection', name: 'Digest 选中内容', callback: () => { void this.capture(); } });
+    this.addCommand({id:'translate-article', name:'翻译全文', checkCallback: checking => {
+      const file = this.app.workspace.getActiveFile();
+      if (!file || file.extension !== 'md' || this.collection.isLearningNote(file.path)) return false;
+      if (!checking) void this.translateCurrentArticle();
+      return true;
+    }});
     this.addCommand({ id: 'summarize-article', name: 'Digest 全文', callback: () => { void this.summarizeCurrentArticle(); } });
     for (const expanded of [true, false]) {
       this.addCommand({
@@ -200,6 +208,7 @@ export default class NoteDigestPlugin extends Plugin {
       this.syncPdfHighlights();
       const pdf = (file ?? this.app.workspace.getActiveFile())?.extension.toLowerCase() === 'pdf';
       for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (view instanceof DigestView) view.updatePdfPageAction(pdf);
+      if (this.articleJob?.path && file?.path !== this.articleJob.path) this.stopArticleTranslation();
       if (file && file.path !== this.summaryJob?.path) this.stopArticleSummary();
       if (file && file !== this.calloutSource?.file) this.calloutSource = undefined;
     }));
@@ -634,6 +643,84 @@ export default class NoteDigestPlugin extends Plugin {
     if (navigation === 'new') panel.clearResultHistory();
     return !navigation || navigation === 'new' || panel.rememberResult(navigation.region);
   }
+  translateCurrentArticle(): Promise<void> {
+    return this.showArticleTranslation({}, 'new');
+  }
+  translateVolume(plan: TranslationPlan, index: number): Promise<void> {
+    return this.showArticleTranslation({state:selectTranslationVolume(plan, index)});
+  }
+  retryArticleTranslation(state: ArticleTranslation, retry?: number, regenerate = false): Promise<void> {
+    return this.showArticleTranslation({state, retry, regenerate});
+  }
+  stopArticleTranslation(): void {
+    if (this.articleJob?.generation === this.generation) this.articleJob.stop();
+  }
+  private async showArticleTranslation(options: {
+    selection?: SelectionSnapshot | SidebarSelection; state?: ArticleTranslation; retry?: number; regenerate?: boolean;
+  }, navigation?: ResultNavigation): Promise<void> {
+    let {state} = options;
+    const selection = state?.article.selection ?? options.selection;
+    const file = selection && 'sidebar' in selection ? null : this.app.workspace.getActiveFile();
+    const path = state?.article.path ?? (selection && 'path' in selection ? selection.path : file?.path ?? '');
+    if (!(selection && 'sidebar' in selection) && (!file || file.extension !== 'md' || file.path !== path || this.collection.isLearningNote(path))) {
+      new Notice('请先打开要翻译的 Markdown 原文。');
+      return;
+    }
+    if (!selection && !state && this.articleJob?.generation === this.generation && this.articleJob.full && this.articleJob.path === path) return;
+    const generation = ++this.generation;
+    let panel: DigestView | undefined;
+    const current = () => !this.stopped && generation === this.generation;
+    this.articleJob = {generation, path, full:!selection && !state, stop: () => {
+      this.generation++;
+      if (state && panel) panel.renderArticleTranslation(state, '翻译已停止。');
+    }};
+    try {
+      panel = await this.resultPanel(navigation);
+      if (!current() || !this.prepareResult(panel, navigation)) return;
+      const source = file ? await this.storage.read(path) : undefined;
+      const expected = state ? articleFileSource(state.article) : selection && 'path' in selection ? selection.source : source;
+      const verify = (content: string | null | undefined) => {
+        if (!current()) throw new Error('翻译已停止。');
+        if (file && (this.app.workspace.getActiveFile() !== file || file.path !== path || content == null || content !== expected)) {
+          throw new Error('原文已切换或修改，请从原文重新发起翻译。');
+        }
+      };
+      verify(source);
+      if (!state) {
+        const article = selection ? planSelectedSummary(selection, 'translation') : planArticleSummary(path, source!);
+        const plan = planArticleTranslation(article);
+        if (plan.volumes.length > 1) {
+          panel.renderTranslationPlan(plan);
+          return;
+        }
+        state = selectTranslationVolume(plan);
+        const overview = await cachedArticleOverview(article, this.resultCache);
+        if (overview) state.article.overview = overview;
+      }
+      const checkCurrent = async () => {
+        verify(source);
+        if (file) verify(await this.storage.read(path));
+      };
+      if (!current()) return;
+      const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
+      state = await translateArticle(state, key ?? '', requestUrl, {
+        cache:this.resultCache, checkCurrent, retry:options.retry, regenerate:options.regenerate,
+        onProgress: next => {
+          if (!current()) return;
+          state = next;
+          panel!.renderArticleTranslation(next, '', true);
+        },
+      });
+      if (current()) panel.renderArticleTranslation(state);
+    } catch (error) {
+      if (!current()) return;
+      const message = error instanceof Error ? error.message : '翻译失败，请重新打开原文。';
+      if (state && panel) panel.renderArticleTranslation(state, message);
+      else new Notice(message);
+    } finally {
+      if (this.articleJob?.generation === generation) this.articleJob = undefined;
+    }
+  }
   stopArticleSummary(): void {
     if (this.summaryJob?.generation === this.generation) this.summaryJob.cancelled = true;
   }
@@ -974,7 +1061,11 @@ export default class NoteDigestPlugin extends Plugin {
   async runSelectionAction(action: 'translate' | 'explain', fallback?: DigestSelection): Promise<void> {
     try {
       const {selection, navigation} = await this.latestSelection(fallback, true);
-      if (!('pdf' in selection) && isLongSelection(selection.text)) throw new Error('请选择词语、短语或短句。多段文字可使用「Digest 选中段落」。');
+      if (!('pdf' in selection) && isLongSelection(selection.text)) {
+        if (action === 'explain') throw new Error('语境解释请选择词语、短语或短句。多段文字可直接翻译。');
+        await this.showArticleTranslation({selection}, navigation);
+        return;
+      }
       await this.run(selection, action, false, navigation);
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }

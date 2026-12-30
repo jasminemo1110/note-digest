@@ -382,6 +382,22 @@ function validateSection(value: unknown): SectionSummary {
   return {title: title.trim(), summary: summary.trim()};
 }
 
+const sectionPrompt = 'Summarize this section of an English article in Simplified Chinese. Preserve the author’s argument and qualifications. Return JSON with a concise title and summary under 300 Chinese characters, both strings.';
+const overviewPrompt = 'Synthesize the ordered section summaries of an article into a concise Simplified Chinese overview. Cover the main argument, how it develops, and its conclusion. Return a JSON object with a summary string.';
+
+/** Translating never initiates a summary request, even if only part of the summary was cached. */
+export async function cachedArticleOverview(article: ArticleSummary, cache: ResultCache): Promise<string | undefined> {
+  if (article.selection || article.batch || article.batches || article.parts.length > MAX_SECTIONS) return;
+  const sections = [];
+  for (const part of article.parts) {
+    const section = await cache.read([MODEL, sectionPrompt, {section:sectionSource(article, part).text}], validateSection);
+    if (!section) return;
+    sections.push(section);
+  }
+  if (sections.length === 1) return sections[0].summary;
+  return (await cache.read([MODEL, overviewPrompt, {sections}], value => validateResult(value, 'summarize')))?.summary;
+}
+
 /** Only publish a new result after the caller confirms the source and operation are still current. */
 export async function summarizeArticle(article: ArticleSummary, key: string, transport: Transport,
   checkSource: () => Promise<void>, onProgress: (article: ArticleSummary) => void, options?: ResultRequest): Promise<void> {
@@ -391,7 +407,7 @@ export async function summarizeArticle(article: ArticleSummary, key: string, tra
     await checkSource();
     const part = article.parts[sections.length];
     const section = await requestJson(key, transport,
-      'Summarize this section of an English article in Simplified Chinese. Preserve the author’s argument and qualifications. Return JSON with a concise title and summary under 300 Chinese characters, both strings.',
+      sectionPrompt,
       {section: sectionSource(article, part).text}, validateSection, options);
     await checkSource();
     sections.push(section);
@@ -403,7 +419,7 @@ export async function summarizeArticle(article: ArticleSummary, key: string, tra
     await checkSource();
     const prompt = article.batch
       ? 'Synthesize these ordered section summaries from one part of a longer article into a concise Simplified Chinese overview. Cover only the provided part. Return a JSON object with a summary string.'
-      : 'Synthesize the ordered section summaries of an article into a concise Simplified Chinese overview. Cover the main argument, how it develops, and its conclusion. Return a JSON object with a summary string.';
+      : overviewPrompt;
     const result = await requestJson(key, transport, prompt,
       {sections}, value => validateResult(value, 'summarize'), options);
     overview = result.summary!;
@@ -414,15 +430,35 @@ export async function summarizeArticle(article: ArticleSummary, key: string, tra
 
 export async function translateArticlePart(article: ArticleSummary, part: ArticlePart, key: string, transport: Transport,
   options?: ResultRequest): Promise<ParagraphTranslation[]> {
-  const paragraphs = articleTranslationParagraphs(article, part);
+  return translateArticleParagraphs(articleTranslationParagraphs(article, part), key, transport, options);
+}
+
+type SourceParagraph = Omit<ParagraphTranslation, 'translation'>;
+const articlePrompt = 'Translate the English paragraphs into Simplified Chinese using the other paragraphs for context. ' +
+  'Return a JSON object with a translations array, each item containing the original numeric id and its translation string. ' +
+  'Return exactly one full translation per id. Preserve paragraph boundaries, questions, speaker labels and qualifications.';
+
+function articleInput(paragraphs: SourceParagraph[]) {
+  return {paragraphs: paragraphs.map(({source}, id) => ({id, text: source}))};
+}
+
+function alignArticleRows(paragraphs: SourceParagraph[], result: ReturnType<typeof validateAlignedTranslations>) {
+  return paragraphs.map(({source, start, end}, index) => ({source, start, end, translation: result.translations[index].translation}));
+}
+
+/** Check an existing section before including its text in a larger request. */
+export async function cachedArticleParagraphs(paragraphs: SourceParagraph[], cache: ResultCache) {
+  const result = await cache.read([MODEL, articlePrompt, articleInput(paragraphs)],
+    value => validateAlignedTranslations(value, paragraphs.length));
+  return result && alignArticleRows(paragraphs, result);
+}
+
+export async function translateArticleParagraphs(paragraphs: SourceParagraph[], key: string, transport: Transport,
+  options?: ResultRequest): Promise<ParagraphTranslation[]> {
   if (!paragraphs.length) throw new Error('此节没有可翻译的文字。');
-  const translations = await requestJson(key, transport,
-    'Translate the English paragraphs into Simplified Chinese using the other paragraphs for context. ' +
-    'Return a JSON object with a translations array, each item containing the original numeric id and its translation string. ' +
-    'Return exactly one full translation per id. Preserve paragraph boundaries, questions, speaker labels and qualifications.',
-    {paragraphs: paragraphs.map(({source}, id) => ({id, text: source}))},
+  const translations = await requestJson(key, transport, articlePrompt, articleInput(paragraphs),
     value => validateAlignedTranslations(value, paragraphs.length), options);
-  return paragraphs.map(({source, start, end}, index) => ({source, start, end, translation: translations.translations[index].translation}));
+  return alignArticleRows(paragraphs, translations);
 }
 
 /** Paragraph identities and original text come from the app, never the model. */

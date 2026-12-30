@@ -48,7 +48,8 @@ export function selectDigestBatch(plan: ArticleSummary, index: number): ArticleS
     ...(index === batches.length - 1 && supplements && {supplements})};
 }
 
-export function planSelectedSummary(selection: SelectionSnapshot | SidebarSelection): ArticleSummary {
+export function planSelectedSummary(selection: SelectionSnapshot | SidebarSelection, mode: 'summary' | 'translation' = 'summary'): ArticleSummary {
+  const split = mode === 'translation' ? planParts : boundedParts;
   if ('path' in selection) {
     const start = articleStart(selection.source);
     const end = articleBody(selection.source).length;
@@ -56,21 +57,21 @@ export function planSelectedSummary(selection: SelectionSnapshot | SidebarSelect
     const located = !selection.readOnly && selection.start >= 0 &&
       selection.source.slice(selection.start, selection.end) === selection.text;
     const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
-    if ((located && selection.start <= start && selection.end >= end) ||
-        (!located && (body.trim() === selection.text.trim() || normalize(proseText(body)) === normalize(selection.text)))) {
+    if (mode === 'summary' && ((located && selection.start <= start && selection.end >= end) ||
+        (!located && (body.trim() === selection.text.trim() || normalize(proseText(body)) === normalize(selection.text))))) {
       return planArticleSummary(selection.path, selection.source);
     }
     if (located) {
-      if (selection.start < start || selection.end > end) throw new Error('请在英文正文中划选要摘要的文字。');
+      if (selection.start < start || selection.end > end) throw new Error('请在英文正文中划选文字。');
       const reading = readingProjection(selection.source, selection.start, selection.end);
       return {path: selection.path, source: selection.source, selection,
-        parts: boundedParts(reading.text).map(part => ({
+        parts: split(reading.text).map(part => ({
           start: reading.sourceOffset(part.start, 'start'), end: reading.sourceOffset(part.end, 'end'),
         })), sections: []};
     }
-    return {path: selection.path, source: selection.text, selection, parts: boundedParts(selection.text), sections: []};
+    return {path: selection.path, source: selection.text, selection, parts: split(selection.text), sections: []};
   }
-  return {path: '', source: selection.text, selection, parts: boundedParts(selection.text), sections: []};
+  return {path: '', source: selection.text, selection, parts: split(selection.text), sections: []};
 }
 
 const supplementName = /^(?:notes|endnotes|footnotes|references|bibliography|sources|further reading|acknowledg(?:e)?ments|supplementary (?:material|information)|appendix(?: [A-Z0-9]+)?|podcasts?)\s*[:：]?$/i;

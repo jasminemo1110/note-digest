@@ -1,11 +1,12 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import type NoteDigestPlugin from './main';
-import { articleFileSource, articleFinished, articlePartIsLocated, MAX_SECTIONS, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
+import { articleFileSource, articleFinished, articlePartIsLocated, MAX_SECTIONS, planArticleSummary, planSelectedSummary, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
 import { COLLECTION_LABELS, learningCardTitle, type Kind, type SaveTarget, type SaveUndo } from './collection';
 import { shortContext, sidebarSelection } from './reading-actions';
 import type { ClaudianExcerpt } from './claudian-draft';
 import { makeAnchor } from './anchors';
 import { isLongSelection, resultMode, showAssessment, type ParagraphTranslation } from './reading-layout';
+import { articleTranslationFinished, planArticleTranslation, MAX_TRANSLATION_WORDS, MAX_TRANSLATION_BATCHES, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { savedSectionTranslation } from './section-translation';
 import type { PdfPageSource, PdfPageTranslation } from './pdf-page';
 import { explanationHeadword, canCollectSelection, contextExpressionSelection, isEnglishWord, translationInsertion, ASSESSMENT_LABELS, rebaseSelectionAfterInsertion, type InsertionReceipt, type Action, type ContextExpression, type DigestResult, type DigestSelection, type PdfSelection, type SelectionSnapshot, type SidebarSelection } from './core';
@@ -27,6 +28,10 @@ type ResultHistoryEntry = {page: ResultPage; scroll: number};
 export class DigestView extends ItemView {
   private renderRevision = 0;
   private pdfPageDisplay?: string;
+  private translationDisplay?: {
+    state: ArticleTranslation; progress: HTMLElement; actions: HTMLElement;
+    sections: HTMLElement[]; errors: HTMLElement[];
+  };
   private selectionView?: DigestSelection;
   private currentResult?: ResultPage;
   private pendingParent?: ResultHistoryEntry;
@@ -39,6 +44,7 @@ export class DigestView extends ItemView {
   getIcon(): string { return 'book-open-text'; }
   async onOpen(): Promise<void> { this.render(); }
   async onClose(): Promise<void> {
+    this.plugin.stopArticleTranslation();
     this.clearResultHistory();
     this.currentResult = undefined;
     this.plugin.stopArticleSummary();
@@ -59,6 +65,7 @@ export class DigestView extends ItemView {
   private startRender(): HTMLElement {
     this.renderRevision++;
     this.pdfPageDisplay = undefined;
+    this.translationDisplay = undefined;
     const el = this.contentEl;
     this.currentResult = undefined;
     el.empty(); el.addClass('note-digest-panel');
@@ -101,7 +108,7 @@ export class DigestView extends ItemView {
     }
     return selection.text;
   }
-  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'pdf-page', pdf = false): void {
+  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'pdf-page' | 'article-translation', pdf = false): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
     this.renderResultNavigation(actions);
     const choices = [
@@ -109,11 +116,13 @@ export class DigestView extends ItemView {
       ['语境解释', 'explain', () => this.plugin.runSelectionAction('explain', this.selectionView)],
       ['Digest 全文', 'full', () => this.plugin.summarizeCurrentArticle()],
       ['Digest 选中段落', 'summarize', () => this.plugin.summarizeSelection(this.selectionView)],
+      ['翻译全文', 'article-translation', () => this.plugin.translateCurrentArticle()],
     ] as const;
     for (const [label, action, run] of choices) {
-      if (pdf && (action === 'full' || action === 'summarize')) continue;
+      const markdown = action === 'full' || action === 'summarize' || action === 'article-translation';
+      if (pdf && markdown) continue;
       const button = actions.createEl('button', {text:label, attr:{'aria-pressed':String(action === mode)}});
-      if (action === 'full' || action === 'summarize') button.dataset.noteDigestMarkdownAction = 'true';
+      if (markdown) button.dataset.noteDigestMarkdownAction = 'true';
       // Keep the text selection alive until the handler captures its current range.
       button.onmousedown = event => event.preventDefault();
       button.onclick = () => { void run(); };
@@ -186,7 +195,7 @@ export class DigestView extends ItemView {
     if (pdf) el.createEl('p', {text:`${pdf.path.split('/').at(-1)} · 第 ${pdf.pdf.page} 页`, cls:'note-digest-muted'});
     else if (!article) el.createEl('p', {text: '侧栏 · 临时选区', cls:'note-digest-muted'});
     if (mode === 'idle') {
-      el.createEl('p', {text:'已选中较长文字。请选择「Digest 选中段落」或「Digest 全文」。',cls:'note-digest-muted'}); return;
+      el.createEl('p', {text:'已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。',cls:'note-digest-muted'}); return;
     }
     if (status) el.createEl('p',{text:status,cls:'note-digest-result',attr:{role:'status','aria-live':'polite'}});
     if (selection.originalSelection && (mode === 'translate' || mode === 'explain')) {
@@ -366,6 +375,110 @@ export class DigestView extends ItemView {
     const actions = el.createDiv({cls:'note-digest-actions'});
     const button = actions.createEl('button', {text});
     button.onclick = () => { void this.plugin.run(selection, mode, text === '重新生成'); };
+  }
+  renderTranslationPlan(plan: TranslationPlan): void {
+    this.selectionView = plan.article.selection;
+    const el = this.startRender();
+    el.scrollTop = 0;
+    this.renderToolbar(el, 'article-translation');
+    el.createEl('h3', {text:'分篇翻译'});
+    el.createEl('p', {text:`正文约 ${plan.words.toLocaleString()} 个英文词，按原文顺序分为 ${plan.volumes.length} 篇。每篇最多 ${MAX_TRANSLATION_WORDS.toLocaleString()} 词或 ${MAX_TRANSLATION_BATCHES} 批，只翻译你选择的篇目。`});
+    for (const [index, volume] of plan.volumes.entries()) {
+      const row = el.createDiv({cls:'note-digest-paragraph'});
+      const button = row.createEl('button', {text:`翻译第 ${index + 1} 篇`});
+      button.onclick = () => { void this.plugin.translateVolume(plan, index); };
+      row.createEl('p', {text:`${volume.words.toLocaleString()} 词 · ${volume.batches.length} 批 · ${volume.label}`, cls:'note-digest-muted'});
+    }
+  }
+
+  private beginArticleTranslation(state: ArticleTranslation) {
+    const {article} = state;
+    const {path, batch, selection} = article;
+    if (selection || !this.selectionView || !('path' in this.selectionView) || this.selectionView.path !== path) {
+      this.selectionView = selection;
+    }
+    const el = this.startRender();
+    el.scrollTop = 0;
+    this.renderToolbar(el, selection ? 'translate' : 'article-translation');
+    const scope = selection ? '选区翻译' : batch ? `第 ${batch.index + 1} / ${batch.total} 篇` : '全文翻译';
+    el.createEl('h3', {text:path ? `${path.split('/').at(-1)!.replace(/\.md$/, '')} · ${scope}` : scope});
+    if (article.overview) {
+      const summary = el.createEl('details');
+      summary.createEl('summary', {text:'全文概览'});
+      const content = summary.createEl('p', {text:article.overview, cls:'note-digest-result'});
+      this.claudianContexts.set(content, {title:path.split('/').at(-1)});
+    }
+    const progress = el.createEl('p', {cls:'note-digest-muted',attr:{role:'status','aria-live':'polite'}});
+    const actions = el.createDiv({cls:'note-digest-actions'});
+    const sections: HTMLElement[] = [];
+    const errors = state.batches.map(({first, count}) => {
+      const error = el.createDiv();
+      for (let i = first; i < first + count; i++) sections[i] = el.createDiv();
+      return error;
+    });
+    return {state, progress, actions, sections, errors};
+  }
+
+  renderArticleTranslation(state: ArticleTranslation, status = '', busy = false): void {
+    const {article, translations, failures} = state;
+    const previous = this.translationDisplay?.state.article === article ? this.translationDisplay : undefined;
+    const display = previous ?? this.beginArticleTranslation(state);
+    const {progress, actions, sections, errors} = display;
+    const done = translations.reduce((sum, rows) => sum + (rows?.length ?? 0), 0);
+    const total = state.paragraphCounts.reduce((sum, count) => sum + count, 0);
+    const failed = Object.keys(failures).length;
+    const complete = articleTranslationFinished(state);
+    const source = articleFileSource(article);
+    this.currentResult = {
+      source:source === undefined ? undefined : {path:article.path, source},
+      restore:() => this.renderArticleTranslation(state, busy && !complete ? '翻译已停止。' : status),
+    };
+    progress.textContent = [
+      status, `约 ${state.words.toLocaleString()} 词 · ${state.batches.length} 批`,
+      `${busy ? '正在翻译' : '已翻译'} ${done}/${total} 段`, failed ? `${failed} 批失败` : '',
+    ].filter(Boolean).join(' · ');
+    actions.empty();
+    if (busy) {
+      actions.createEl('button', {text:'停止翻译'}).onclick = () => this.plugin.stopArticleTranslation();
+    } else {
+      if (!complete) {
+        const label = failed && state.batches.every(({first}, i) => failures[i] || translations[first]) ? '重试失败批次' : '继续翻译';
+        actions.createEl('button', {text:label}).onclick = () => { void this.plugin.retryArticleTranslation(state); };
+      } else {
+        actions.createEl('button', {text:'重新生成'}).onclick = () => {
+          void this.plugin.retryArticleTranslation(state, undefined, true);
+        };
+      }
+      if (article.batch) {
+        actions.createEl('button', {text:'查看分篇'}).onclick = () => {
+          const whole = article.selection ? planSelectedSummary(article.selection, 'translation') : planArticleSummary(article.path, article.source);
+          this.renderTranslationPlan(planArticleTranslation(whole));
+        };
+      }
+    }
+    errors.forEach((error, index) => {
+      error.empty();
+      if (!failures[index]) return;
+      error.createEl('p', {text:`第 ${index + 1} 批 · ${failures[index]}`, cls:'note-digest-muted'});
+      if (!busy) error.createEl('button', {text:'重试本批'}).onclick = () => {
+        void this.plugin.retryArticleTranslation(state, index);
+      };
+    });
+    // Keep already visible pairs mounted while later batches arrive, including active text selections.
+    translations.forEach((rows, index) => {
+      if (previous?.state.translations[index] === rows) return;
+      const section = sections[index];
+      section.empty();
+      if (!rows) return;
+      for (const {source,translation} of rows) {
+        const pair = section.createDiv({cls:'note-digest-paragraph'});
+        pair.createEl('p',{text:source, cls:'note-digest-original'});
+        pair.createEl('p',{text:translation, cls:'note-digest-result'});
+        this.claudianContexts.set(pair, {source});
+      }
+    });
+    display.state = state;
+    this.translationDisplay = display;
   }
   renderArticleBatchPlan(article: ArticleSummary): void {
     const batches = article.batches;

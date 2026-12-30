@@ -1,6 +1,6 @@
 {
   "name": "note-digest",
-  "version": "0.3.66",
+  "version": "0.3.67",
   "private": true,
   "description": "Contextual reading and learning inside Obsidian",
   "type": "module",

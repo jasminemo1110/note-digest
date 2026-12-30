@@ -1,0 +1,90 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {build} from 'esbuild';
+import {ResultCache} from '../src/result-cache';
+import {snapshot} from '../src/core';
+import {articleTranslationFinished, type ArticleTranslation} from '../src/article-translation';
+import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
+import {planArticleSummary} from '../src/article-summary';
+
+const bundled = await build({entryPoints:['src/main.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
+const require = createRequire(import.meta.url);
+const source = '# First\n\nRead this.\n\n# Second\n\nThen this.';
+const path = 'a.md';
+function workflow() {
+  const file = {extension:'md',path};
+  const requests: string[][] = [];
+  const notices: string[] = [];
+  const output: {state:ArticleTranslation; status?:string; busy?:boolean}[] = [];
+  const doc = {source, file, writes:0, onRequest:()=>{}};
+  const app = {workspace:{getActiveFile:()=>doc.file}, secretStorage:{getSecret:()=>'test'}};
+  const obsidian = {
+    Plugin: class {app=app;}, ItemView:class {}, PluginSettingTab:class {},
+    Notice:class {constructor(text:string){notices.push(text);}},
+    requestUrl:async ({body}:{body:string}) => {
+      const {paragraphs} = JSON.parse(JSON.parse(body).messages[1].content);
+      requests.push(paragraphs.map((p:any)=>p.text));
+      doc.onRequest();
+      const translations = paragraphs.map(({id,text}:any)=>({id,translation:'中文'+text}));
+      return {status:200,json:{choices:[{finish_reason:'stop',message:{content:JSON.stringify({translations})}}]}};
+    },
+  };
+  const mod={exports:{} as any};
+  new Function('require','module','exports',bundled.outputFiles[0].text)((name:string)=>name==='obsidian'?obsidian:require(name),mod,mod.exports);
+  const plugin = new mod.exports.default();
+  plugin.collection = {secretName:'test',isLearningNote:()=>false};
+  plugin.storage = {read:async()=>doc.source,update:async (_:string,change:(source:string)=>string)=>{
+    doc.source=change(doc.source); doc.writes++;
+  }};
+  plugin.resultCache = new ResultCache({load:()=>undefined,save:()=>{}});
+  plugin.openPanel = async()=>({clearResultHistory:()=>{},
+    renderArticleTranslation:(state:ArticleTranslation,status?:string,busy?:boolean)=>output.push({state,status,busy})});
+  return {plugin,doc,requests,notices,output};
+}
+
+test('full and long-selection toolbar actions call translation directly without a summary or a write', async () => {
+  const {plugin,doc,requests,output,notices} = workflow();
+  const selected = snapshot(path, source, 'Read this.\n\n# Second');
+  plugin.latestSelection = async()=>({selection:selected});
+  await plugin.runSelectionAction('translate');
+  assert.deepEqual(requests,[['Read this.'],['Second']]);
+  assert.equal(output.at(-1)!.state.article.selection,selected);
+  await plugin.translateCurrentArticle();
+  assert.deepEqual(requests.slice(2),[['First','Read this.'],['Second','Then this.']]);
+  assert.ok(articleTranslationFinished(output.at(-1)!.state));
+  assert.equal(doc.writes,0);
+  assert.deepEqual(notices,[]);
+});
+
+test('editing the source or stopping during a request prevents late display and the next batch',async()=>{
+  for (const action of ['edit','stop']) {
+    const {plugin,doc,requests,output} = workflow();
+    doc.onRequest = ()=>{ if (action==='stop') plugin.stopArticleTranslation(); else doc.source += ' edit'; };
+    await plugin.translateCurrentArticle();
+    assert.equal(requests.length,1);
+    assert.match(output.at(-1)!.status!,action==='stop'?/停止/:/修改/);
+    assert.equal(output.at(-1)!.state.translations.filter(Boolean).length,0);
+    doc.onRequest = ()=>{};
+    await plugin.retryArticleTranslation(output.at(-1)!.state);
+    if (action==='edit') assert.equal(requests.length,1);
+    else assert.ok(articleTranslationFinished(output.at(-1)!.state));
+  }
+});
+
+test('a previous overview is only read from the matching cache, without extra requests',async()=>{
+  const cache = new ResultCache({load:()=>undefined, save:()=>{}});
+  let calls = 0;
+  const transport: Transport = async ({body})=>{
+    const payload=JSON.parse(JSON.parse(body as string).messages[1].content);
+    calls++;
+    const result = payload.sections ? {summary:'完整概览'} : {title:'标题',summary:'小节'};
+    return {status:200,json:{choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]}};
+  };
+  const article = planArticleSummary(path,source);
+  assert.equal(await cachedArticleOverview(article,cache), undefined);
+  await summarizeArticle(article,'test',transport,async()=>{},()=>{}, {cache});
+  assert.equal(await cachedArticleOverview(article,cache),'完整概览');
+  assert.equal(await cachedArticleOverview(planArticleSummary(path,source+' edit'),cache),undefined);
+  assert.equal(calls,3);
+});

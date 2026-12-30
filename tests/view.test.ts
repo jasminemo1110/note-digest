@@ -5,6 +5,7 @@ import {build} from 'esbuild';
 import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAnnotationRemoval,type DigestResult,type InsertionReceipt,type PdfSelection,type SelectionSnapshot} from '../src/core';
 import {proseText} from '../src/markdown-source';
 import {planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
+import {planArticleTranslation,selectTranslationVolume} from '../src/article-translation';
 import {changeSectionTranslation} from '../src/section-translation';
 import type {PdfPageSource, PdfPageTranslation} from '../src/pdf-page';
 const bundled=await build({entryPoints:['src/view.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
@@ -531,7 +532,7 @@ test('full summary is reachable without selecting text and partial results offer
 test('short actions come first in both selection and Digest views and use the remembered selection as fallback', () => {
   const {view, document, calls} = setup();
   const toolbarButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.note-digest-toolbar button:not([hidden])'));
-  const order = ['翻译', '语境解释', 'Digest 全文', 'Digest 选中段落'];
+  const order = ['翻译', '语境解释', 'Digest 全文', 'Digest 选中段落', '翻译全文'];
   view.render(selected, explained);
   assert.deepEqual(toolbarButtons().map(button => button.textContent), order);
   assert.equal(toolbarButtons()[1].getAttribute('aria-pressed'), 'true');
@@ -787,4 +788,42 @@ test('fold actions control the current Markdown article and hide for PDFs', () =
   assert.deepEqual(calls, [true,false]);
   view.updatePdfPageAction(true);
   assert.equal(actions.hidden,true);
+});
+
+test('one-click article translation preserves visible text while rendering progress, stop and individual retry', () => {
+  const {view,document,calls,plugin}=setup();
+  const mock = plugin as any;
+  mock.translateCurrentArticle = () => calls.push('article');
+  mock.retryArticleTranslation = (...args:any[]) => calls.push(['retry', ...args]);
+  mock.stopArticleTranslation = () => calls.push('stop');
+  const button = (text:string) => [...document.querySelectorAll('button')].find(b=>b.textContent===text)!;
+  view.render();
+  button('翻译全文').click();
+  assert.deepEqual(calls,['article']);
+  const state = selectTranslationVolume(planArticleTranslation(planArticleSummary('Essay.md','# Start\n\nOne.\n\n# End\n\nTwo.')));
+  state.article.overview = '概览';
+  state.translations[0] = [{source:'Start',translation:'开头',start:0,end:7},{source:'One.',translation:'一。',start:9,end:13}];
+  view.renderArticleTranslation(state,'',true);
+  assert.match(document.body.textContent!, /全文概览概览/);
+  assert.match(document.body.textContent!, /2\/4 段/);
+  button('停止翻译').click();
+  assert.equal(calls.at(-1),'stop');
+  const first = document.querySelector('.note-digest-paragraph');
+  const partial = {...state,failures:{1:'请求超时'}};
+  view.renderArticleTranslation(partial);
+  assert.equal(document.querySelector('.note-digest-paragraph'),first);
+  button('重试本批').click();
+  assert.deepEqual(calls.at(-1),['retry',partial,1]);
+  assert.ok(!button('重新生成'));
+  assert.ok(!button('将全文译文加入原文'));
+});
+
+test('oversized translation plans wait for a chosen volume and never trigger Digest', () => {
+  const {view,document,plugin,calls}=setup();
+  const plan = planArticleTranslation(planArticleSummary('a.md', 'word '.repeat(5001)));
+  (plugin as any).translateVolume = (...args:any[])=>calls.push(args);
+  view.renderTranslationPlan(plan);
+  assert.deepEqual(calls,[]);
+  [...document.querySelectorAll('button')].find(b=>b.textContent==='翻译第 2 篇')!.click();
+  assert.deepEqual(calls,[[plan,1]]);
 });
