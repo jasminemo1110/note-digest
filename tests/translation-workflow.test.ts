@@ -6,7 +6,7 @@ import {ResultCache} from '../src/result-cache';
 import {snapshot} from '../src/core';
 import {articleTranslationFinished, planArticleTranslation, type ArticleTranslation} from '../src/article-translation';
 import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
-import {planArticleSummary, type ArticleSummary} from '../src/article-summary';
+import {planArticleSummary, overviewInsertion, readerSourceShift, type ArticleSummary} from '../src/article-summary';
 
 const bundled = await build({entryPoints:['src/main.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
 const require = createRequire(import.meta.url);
@@ -25,7 +25,7 @@ function workflow() {
   const doc = {source, file, writes:0, onRequest:()=>{}, blankRead:false};
   const app = {workspace:{getActiveFile:()=>doc.file}, secretStorage:{getSecret:()=>'test'}};
   const obsidian = {
-    Plugin: class {app=app;}, ItemView:class {}, PluginSettingTab:class {},
+    Plugin: class {app=app;}, ItemView:class {}, PluginSettingTab:class {}, MarkdownView:class {},
     Notice:class {constructor(text:string){notices.push(text);}},
     requestUrl:async ({body}:{body:string}) => {
       const messages = JSON.parse(body).messages;
@@ -67,7 +67,7 @@ function workflow() {
     renderSectionTranslation:(_:unknown,_index:number,_scroll:number,rows:{translation:string}[])=>
       sections.push(rows.map(row=>row.translation)),
     renderArticleTranslation:(state:ArticleTranslation,status?:string,busy?:boolean)=>output.push({state,status,busy})});
-  return {plugin,doc,requests,notices,output,guides,plans,reads,excerpts,sections};
+  return {plugin,doc,requests,notices,output,guides,plans,reads,excerpts,sections,MarkdownView:obsidian.MarkdownView};
 }
 
 test('full and long-selection toolbar actions call translation directly without a summary or a write', async () => {
@@ -361,4 +361,111 @@ test('a blank pre-read stops at a manual retry and never writes to the note',asy
   assert.equal(reads.length,2);
   assert.equal(guides.at(-1)!.article!.profile!.overview,'文章概览');
   assert.equal(doc.writes,0);
+});
+
+function readerNavigation() {
+  const base=workflow();
+  const {doc,plugin,MarkdownView}=base;
+  const lines:(number|undefined)[]=[];
+  const shown:unknown[]=[];
+  const exports:string[]=[];
+  const leaf={
+    view:Object.assign(new MarkdownView(),{file:doc.file}),
+    openFile:async(file:unknown,opts:{eState?:{line?:number}})=>{
+      assert.equal(file,doc.file);
+      lines.push(opts.eState?.line);
+    },
+  };
+  Object.assign(plugin.app.workspace,{
+    getLeavesOfType:()=>[leaf],getLeaf:()=>assert.fail('should reuse existing source tab'),
+    revealLeaf:async(l:unknown)=>shown.push(l),
+  });
+  plugin.app.vault={getFileByPath:(key:string)=>key===path?doc.file:null,
+    getAbstractFileByPath:()=>null, create:async(_:string,text:string)=>exports.push(text)};
+  return {...base,lines,shown,exports};
+}
+
+test('a reader opened before a second overview can jump to the same repeated paragraph and export safely',async()=>{
+  const {plugin,doc,requests,output,lines,shown,exports,notices}=readerNavigation();
+  doc.source='---\ntags: [reading]\n---\n# One\n\nRepeat.\n\n# Two\n\nRepeat.';
+  const summary=(overview:string)=>({...planArticleSummary(path,doc.source),overview});
+  await plugin.saveOverview(summary('旧摘要'));
+  await plugin.translateCurrentArticle();
+  const state=output.at(-1)!.state;
+  const offset=doc.source.lastIndexOf('Repeat.');
+  const {receipt}=await plugin.saveOverview(summary('新版\n多一行'));
+  assert.equal(readerSourceShift(state.article,doc.source),receipt.length);
+  plugin.app.workspace.getActiveFile=()=>null;
+  const prior=requests.length;
+  await plugin.openReaderSource(state,offset);
+  assert.deepEqual(lines,[doc.source.slice(0,doc.source.lastIndexOf('Repeat.')).split('\n').length-1]);
+  assert.equal(shown.length,1);
+  assert.deepEqual(notices,[]);
+  await plugin.exportTranslation(state);
+  assert.equal(exports.length,1);
+  assert.doesNotMatch(exports[0],/新版|旧摘要/);
+  assert.equal(requests.length,prior);
+  assert.equal(doc.writes,2);
+  assert.equal(state.article.source,receipt.before);
+});
+
+test('real edits still allow returning to the note without stale scrolling or exporting',async()=>{
+  const {plugin,doc,output,lines,shown,exports,notices}=readerNavigation();
+  await plugin.translateCurrentArticle();
+  const state=output.at(-1)!.state;
+  const offset=doc.source.indexOf('Then');
+  doc.source+='\n\nA new claim.';
+  await plugin.openReaderSource(state,offset);
+  assert.equal(shown.length,1);
+  assert.deepEqual(lines,[]);
+  assert.match(notices.at(-1)!,/未跳到旧段落/);
+  await plugin.exportTranslation(state);
+  assert.equal(exports.length,0);
+  assert.match(notices.at(-1)!,/原文已修改/);
+  await assert.rejects(plugin.writeArticleTranslation(state,false),/已切换或修改/);
+  plugin.storage.read=async()=>{throw new Error('编辑器尚有未同步的修改');};
+  await plugin.openReaderSource(state,offset);
+  assert.equal(shown.length,2);
+  assert.deepEqual(lines,[]);
+  plugin.app.vault.getFileByPath=()=>null;
+  await plugin.openReaderSource(state,offset);
+  assert.equal(shown.length,2);
+  assert.match(notices.at(-1)!,/未找到原文/);
+  assert.equal(doc.writes,0);
+});
+
+test('a finished second volume survives adding an overview before starting the first',async()=>{
+  const {plugin,doc,output,lines,shown,exports}=readerNavigation();
+  doc.source=Array.from({length:6},(_,i)=>'## Chapter '+i+'\n\n'+('word '.repeat(960).trim())).join('\n\n');
+  const original=planArticleSummary(path,doc.source);
+  await plugin.translateVolume(planArticleTranslation(original),1);
+  const old=output.at(-1)!.state;
+  await plugin.saveOverview({...original,overview:'新增概览'});
+  const plan=planArticleTranslation(planArticleSummary(path,doc.source));
+  const saved=plugin.translationLibrary.savedVolume(plan,1);
+  assert.deepEqual(saved.translations[0].map((row:any)=>row.translation),old.translations[0]!.map(row=>row.translation));
+  await plugin.openReaderSource(old,old.translations[0]![0].start);
+  assert.equal(shown.length,1);
+  assert.deepEqual(lines,[doc.source.slice(0,saved.translations[0][0].start).split('\n').length-1]);
+  await plugin.translateVolume(plan,0);
+  const combined=plugin.translationLibrary.completed(output.at(-1)!.state);
+  assert.equal(combined.length,2);
+  await plugin.exportTranslation(combined);
+  assert.equal(exports.length,1);
+});
+
+test('the reader offset exception only covers complete leading summaries and the exact previous body',()=>{
+  const body='\uFEFF---\r\ntags: [study]\r\n---\r\n\r\n# Topic\r\n\r\nI chose 5.';
+  const previous=planArticleSummary(path,body);
+  const receipt=overviewInsertion(body,{...previous,overview:'摘要'})!;
+  const current=planArticleSummary(path,receipt.after);
+  assert.equal(readerSourceShift(previous,receipt.after),receipt.length);
+  assert.equal(readerSourceShift(current,body),-receipt.length);
+  assert.equal(readerSourceShift(current,receipt.after.replace('摘要','新的摘要')),2);
+  for (const changed of [
+    receipt.after.replace('study','new'),receipt.after.replace('chose 5','chose 6'),
+    receipt.after.replace('note-digest:summary-end','invalid'),receipt.after+' ',
+    receipt.after.replace('# Topic','新增内容\n\n# Topic'),null,
+  ]) assert.equal(readerSourceShift(previous,changed),undefined);
+  assert.equal(readerSourceShift(previous,body.replace('# Topic','\r\n# Topic')),undefined);
 });

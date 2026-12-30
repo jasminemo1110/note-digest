@@ -2,7 +2,7 @@ import { ItemView, type WorkspaceLeaf } from 'obsidian';
 import type NoteDigestPlugin from './main';
 import type { TranslationSource } from './translation-export';
 import type { ArticleTranslation } from './article-translation';
-import { articlePartIsLocated } from './article-summary';
+import { articlePartIsLocated, readerSourceShift } from './article-summary';
 import type { ParagraphTranslation } from './reading-layout';
 import { sidebarSelection } from './reading-actions';
 
@@ -35,6 +35,7 @@ export class TranslationReader extends ItemView {
   private mode?: ReaderMode;
   private scroll?: HTMLElement;
   private status?: HTMLElement;
+  private revision = 0;
   private buttons = new Map<ReaderMode,HTMLButtonElement>();
   constructor(leaf: WorkspaceLeaf, private plugin: NoteDigestPlugin) { super(leaf); }
   getViewType(): string { return READER_TYPE; }
@@ -57,9 +58,18 @@ export class TranslationReader extends ItemView {
     return !!current.path && current.path === next.path && scope(this.target) === scope(target) &&
       (!current.selection || current.selection === next.selection);
   }
-  sourceChanged(path: string): void {
+  sourceChanged(path: string, read?:()=>Promise<string|null>): void {
     if (!this.target || firstTranslation(this.target).article.path !== path || !this.status) return;
-    this.status.textContent = '原文有变化。这里保留打开时的译文，导出前会重新核对原文。';
+    const {article} = firstTranslation(this.target);
+    const revision = ++this.revision;
+    const status = this.status;
+    const update = (current:string|null) => {
+      if (revision !== this.revision || this.status !== status) return;
+      status.textContent = readerSourceShift(article,current) !== undefined ? '' :
+        '原文有变化。仍可回到原文，复制和导出前会重新核对。';
+    };
+    if (read) void read().then(update,()=>update(null));
+    else update(null);
   }
 
   /** Query only an English paragraph. Adjacent Chinese and controls are outside its selection context. */

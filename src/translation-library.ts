@@ -1,5 +1,6 @@
 import { sectionTranslationRanges } from './anchors';
-import { articleTranslationParagraphs, planArticleSummary } from './article-summary';
+import { articleTranslationParagraphs, planArticleSummary, readerSourceShift, rebaseAfterOverview } from './article-summary';
+import type { InsertionReceipt } from './core';
 import { articleTranslationFinished, planArticleTranslation, selectTranslationVolume,
   type ArticleTranslation, type TranslationPlan } from './article-translation';
 
@@ -152,6 +153,28 @@ export class TranslationLibrary {
         row.source !== saved[j].source || row.start !== saved[j].start || row.end !== saved[j].end);
     })) return;
     return book.plan.volumes.map((_, index) => book.volumes.get(index)!);
+  }
+
+  /** Retain completed volumes only after a confirmed header insertion and a fresh paragraph check. */
+  rebaseOverview(receipt: InsertionReceipt): void {
+    const original = this.books.get(receipt.path);
+    if (!original || original.plan.article.source !== receipt.before) return;
+    this.books.delete(receipt.path);
+    if (receipt.after.length > this.maxCharacters || receipt.length <= 0 ||
+        readerSourceShift(original.plan.article,receipt.after) !== receipt.length) return;
+    try {
+      const shifted = rebaseAfterOverview(original.plan.article, receipt);
+      const plan = planArticleTranslation(planArticleSummary(shifted.path,shifted.source,shifted.omitted));
+      const next:Book = {plan, volumes:new Map()};
+      for (const [index, state] of original.volumes) {
+        const volume = checkedVolume(state,plan,true);
+        if (!volume) return;
+        next.volumes.set(index,volume);
+      }
+      this.store(next);
+    } catch {
+      // An invalidated plan must never turn a completed note write into a failed save.
+    }
   }
 
   /** Only called with both sides of a successfully committed plugin write. */

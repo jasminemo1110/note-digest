@@ -1,7 +1,7 @@
 import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
 import { cachedArticleOverview, digest, requestDeepSeekCalloutTitle, summarizeArticle, translateParagraphs, translatePdfPage } from './provider';
-import { articleFileSource, articleFinished, overviewInsertion, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
+import { articleFileSource, articleFinished, overviewInsertion, planSelectedSummary, readerSourceShift, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
 import { DigestView, VIEW_TYPE } from './view';
@@ -659,8 +659,10 @@ export default class NoteDigestPlugin extends Plugin {
     return !navigation || navigation === 'new' || panel.rememberResult(navigation.region);
   }
   private markReadersChanged(path: string): void {
+    let pending: Promise<string | null> | undefined;
+    const read = () => pending ??= this.storage.read(path);
     for (const {view} of this.app.workspace.getLeavesOfType(READER_TYPE)) {
-      if (view instanceof TranslationReader) view.sourceChanged(path);
+      if (view instanceof TranslationReader) view.sourceChanged(path,read);
     }
   }
 
@@ -668,7 +670,7 @@ export default class NoteDigestPlugin extends Plugin {
   private async verifyReadingSource(target: TranslationSource): Promise<void> {
     const {article} = firstTranslation(target);
     const expected = articleFileSource(article);
-    if (expected !== undefined && await this.storage.read(article.path) !== expected) {
+    if (expected !== undefined && readerSourceShift(article,await this.storage.read(article.path)) === undefined) {
       throw new Error('原文已修改或移动，请重新打开翻译。');
     }
     if (this.stopped) throw new Error('Note Digest 已关闭。');
@@ -697,15 +699,22 @@ export default class NoteDigestPlugin extends Plugin {
   async openReaderSource(target: TranslationSource, offset?: number): Promise<void> {
     try {
       const {article} = firstTranslation(target);
-      await this.verifyReadingSource(target);
+      // Reading the current note is always safe. Only scroll to a paragraph we can still place.
+      const current = await this.storage.read(article.path).catch(()=>null);
+      if (this.stopped) return;
       const file = this.app.vault.getFileByPath(article.path);
-      if (!file) throw new Error('未找到原文。');
+      if (!file) throw new Error('未找到原文，文件可能已移动或删除。');
       const workspace = this.app.workspace;
       const existing = workspace.getLeavesOfType('markdown').find(({view}) => view instanceof MarkdownView && view.file === file);
-      const line = offset === undefined ? undefined : article.source.slice(0, offset).split('\n').length - 1;
+      const shift = readerSourceShift(article,current);
+      const line = current !== null && offset !== undefined && shift !== undefined
+        ? current.slice(0,offset+shift).split('\n').length - 1 : undefined;
       const leaf = existing ?? workspace.getLeaf('tab');
-      await leaf.openFile(file, {active:true, eState:line === undefined ? {} : {line}});
+      if (!existing || line !== undefined) {
+        await leaf.openFile(file, {active:true, eState:line === undefined ? {} : {line}});
+      }
       await workspace.revealLeaf(leaf);
+      if (shift === undefined) new Notice('已打开当前原文。内容有变化或尚未保存，未跳到旧段落。');
     } catch (error) {
       new Notice(error instanceof Error ? error.message : '无法定位原文。');
     }
@@ -1099,6 +1108,7 @@ export default class NoteDigestPlugin extends Plugin {
       receipt = overviewInsertion(current, article);
       return receipt?.after ?? current;
     });
+    if (receipt) this.translationLibrary.rebaseOverview(receipt);
     return {article: receipt ? rebaseAfterOverview(article, receipt) : article, receipt};
   }
   private readSidebarSelection(selection: Selection | null, includeContext = true): SelectionRead<SidebarSelection> | undefined {
