@@ -28,6 +28,7 @@ function setup() {
   const module={exports:{} as any};
   new Function('require','module','exports',bundled.outputFiles[0].text)(()=>({ItemView}),module,module.exports);
   const plugin={translationLibrary:new TranslationLibrary(),collection:{recordsFor:()=>[],notePathFor:()=>undefined,matchingWords:async():Promise<any[]>=>[],updateExplanation:async(...args:any[])=>{calls.push(["update",...args]);return "已更新单词卡";}},run:async(...args:any[])=>calls.push(['run',...args]),collect:async(...args:any[])=>{calls.push(['collect',...args]);return {text:'已保存',duplicate:false};},removeNotes:async(...args:any[])=>{calls.push(['removeNotes',...args]);return '已删除';},insert:async(...args:any[])=>calls.push(['insert',...args]),
+    openArticleProfile:()=>calls.push(['profile']),
     summarizeCurrentArticle:(...args:any[])=>calls.push(['summarize',...args]),
     summarizeSelection:(...args:any[])=>calls.push(['summarizeSelection',...args]),
     retryDigest:(...args:any[])=>calls.push(['retry',...args]),
@@ -544,7 +545,7 @@ test('switching reading tools preserves the live selection and the result withou
   const labels = () => visible().map(button => button.textContent);
   const tool = (label: string) => visible().find(button => button.textContent === label)!;
   const study = ['英语学习', '文章阅读', '翻译', '语境解释', 'Digest 选中段落'];
-  const article = ['英语学习', '文章阅读', 'Digest 全文', '翻译全文'];
+  const article = ['英语学习', '文章阅读', 'Digest 全文', '翻译全文', '文章资料'];
   view.render();
   assert.deepEqual(labels(), study);
   assert.equal(tool('英语学习').getAttribute('aria-pressed'), 'true');
@@ -1026,4 +1027,22 @@ test('volume choices reuse only finished results and enable full reading and exp
   view.renderArticleTranslation(a);
   assert.ok(!button('导出全文译文'));
   assert.ok(button('翻译第 2 篇'));
+});
+
+test('article notes are folded after Digest and safely shown on explicit local opening',()=>{
+  const {view,document,calls}=setup();
+  const article={...planArticleSummary('Essay.md','# First\n\nAlice writes about agency.'),overview:'总览',
+    sections:[{title:'标题',summary:'小节'}],profile:{terms:[{term:'agency',meaning:'行动能力',translation:'能动性',section:0}],
+      people:[{name:'Alice',description:'<img src=x>',section:0}],outline:['提出问题'],style:'<script>example</script>'}};
+  view.renderArticleSummary(article.path,article);
+  const details=()=>document.querySelector<HTMLDetailsElement>('.note-digest-profile')!;
+  assert.equal(details().open,false);
+  const open=[...document.querySelectorAll('button')].find(b=>b.textContent==='文章资料')!;
+  open.click();
+  assert.deepEqual(calls,[['profile']]);
+  view.renderArticleSummary(article.path,article,'',false,undefined,true);
+  assert.equal(details().open,true);
+  assert.match(details().textContent!,/agency · 能动性行动能力第 1 节/);
+  assert.match(details().textContent!,/Alice<img src=x>/);
+  assert.equal(details().querySelector('script,img'),null);
 });

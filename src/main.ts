@@ -1,7 +1,7 @@
 import { FileView, ItemView, MarkdownView, MarkdownRenderChild, Notice, Plugin, TFile, requestUrl, type Editor, type WorkspaceLeaf } from 'obsidian';
 import { canCollectSelection, normalizeWordLookup, readingSnapshot, samePdfVersion, snapshot, translationInsertion, wordAnnotationRemoval, type DigestSelection, type InsertionReceipt, type PdfSelection, type SelectionSnapshot, type SidebarSelection, type Action } from './core';
-import { cachedArticleOverview, digest, requestDeepSeekCalloutTitle, summarizeArticle, translateArticlePart, translateParagraphs, translatePdfPage } from './provider';
-import { articleTranslationParagraphs, articleFileSource, articleFinished, overviewInsertion, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
+import { cachedArticleOverview, digest, requestDeepSeekCalloutTitle, summarizeArticle, translateParagraphs, translatePdfPage } from './provider';
+import { articleFileSource, articleFinished, overviewInsertion, planSelectedSummary, rebaseAfterOverview, sectionAt, selectDigestBatch, translationChunks, type ArticlePart, type ArticleSummary } from './article-summary';
 import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { DigestSettings } from './settings';
 import { DigestView, VIEW_TYPE } from './view';
@@ -16,9 +16,9 @@ import { appendClaudianCalloutToWordNote, CLAUDIAN_VIEW, insertClaudianCallout, 
 import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
 import { requestCodexCalloutTitle } from './codex-callout-title';
+import { cachedArticleProfile, prepareArticleProfile } from './article-profile';
 import { articleForReading, rememberArticleInline, restoreOverview } from './article-scope';
 import { reviewArticleScope } from './article-scope-dialog';
-import { savedParagraphs } from './saved-paragraphs';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
@@ -81,6 +81,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (!checking) void this.translateCurrentArticle();
       return true;
     }});
+    this.addCommand({ id:'open-article-profile', name:'查看本地文章资料', callback: () => { void this.openArticleProfile(); } });
     this.addCommand({ id:'review-article-scope', name:'核对文章正文与中文批注', callback: () => { void this.checkReadingScope(); } });
     this.addCommand({ id: 'summarize-article', name: 'Digest 全文', callback: () => { void this.summarizeCurrentArticle(); } });
     for (const expanded of [true, false]) {
@@ -799,7 +800,8 @@ export default class NoteDigestPlugin extends Plugin {
           return;
         }
         state = selectTranslationVolume(plan);
-        const overview = await cachedArticleOverview(article, this.resultCache);
+        const profile = !selection ? await cachedArticleProfile(article,this.resultCache) : undefined;
+        const overview = profile?.overview ?? await cachedArticleOverview(article, this.resultCache);
         if (overview) state.article.overview = overview;
       }
       const checkCurrent = async () => {
@@ -836,6 +838,20 @@ export default class NoteDigestPlugin extends Plugin {
   summarizeCurrentArticle(regenerate = false): Promise<void> {
     return this.showDigest(undefined, regenerate, undefined, 'new');
   }
+  openArticleProfile(): Promise<void> {
+    if (this.articleJob?.generation === this.generation || this.summaryJob?.generation === this.generation) {
+      new Notice('请等当前操作结束，或先停止，再打开文章资料。');
+      return Promise.resolve();
+    }
+    return this.showDigest(undefined, false, undefined, undefined, 'cached');
+  }
+  readWholeArticle(plan: ArticleSummary): Promise<void> {
+    if (plan.selection || plan.batch || this.app.workspace.getActiveFile()?.path !== plan.path) {
+      new Notice('请先打开要通读的原文。');
+      return Promise.resolve();
+    }
+    return this.showDigest(undefined, false, undefined, undefined, plan);
+  }
   async summarizeSelection(fallback?: DigestSelection): Promise<void> {
     try {
       const {selection, navigation} = await this.latestSelection(fallback?.originalSelection ?? fallback);
@@ -845,19 +861,19 @@ export default class NoteDigestPlugin extends Plugin {
   }
   retryDigest(article?: ArticleSummary, regenerate = false): Promise<void> {
     if (article?.batch) return this.openDigestBatch(article, article.batch.index, regenerate);
-    return this.showDigest(article?.selection, regenerate);
+    return this.showDigest(article?.selection, regenerate, undefined, undefined, article?.selection ? undefined : article);
   }
   openDigestBatch(article: ArticleSummary, index: number, regenerate = false): Promise<void> {
     return this.showDigest(undefined, regenerate, {article, index});
   }
   private async showDigest(selection?: DigestSelection, regenerate = false, batch?: {article: ArticleSummary; index: number},
-    navigation?: ResultNavigation): Promise<void> {
+    navigation?: ResultNavigation, intent?: 'cached' | ArticleSummary): Promise<void> {
     if (selection && 'pdf' in selection) { new Notice('PDF 选区可使用「翻译」或「语境解释」。'); return; }
     const active = this.app.workspace.getActiveFile();
     const file = selection && 'sidebar' in selection ? null : active;
     if ((!selection || 'path' in selection) && (!file || file.extension !== 'md' ||
         this.collection.isLearningNote(file.path) || (selection && selection.path !== file.path) ||
-        (batch && batch.article.path !== file.path))) {
+        (batch && batch.article.path !== file.path) || (intent && intent !== 'cached' && intent.path !== file.path))) {
       new Notice('请先打开要 Digest 的 Markdown 原文。');
       return;
     }
@@ -881,7 +897,7 @@ export default class NoteDigestPlugin extends Plugin {
       const source = file ? await this.storage.read(path) : null;
       checkActive();
       if (file && (source === null || (selection && 'path' in selection && selection.source !== source) ||
-          (batch && batch.article.source !== source))) {
+          (batch && batch.article.source !== source) || (intent && intent !== 'cached' && intent.source !== source))) {
         stale = true;
         throw new Error('原文已修改，请重新选择或打开 Digest。');
       }
@@ -889,7 +905,9 @@ export default class NoteDigestPlugin extends Plugin {
         await articleForReading(path,source!,this.resultCache,reviewArticleScope(this.app));
       if (!plan) return;
       checkActive();
-      if (plan.batches && !batch) {
+      // An explicit selection can happen to cover the whole note. Retries must stay in selection mode.
+      if (selection && !plan.selection) plan.selection = selection;
+      if (plan.batches && !batch && !intent) {
         panel.renderArticleBatchPlan(plan);
         return;
       }
@@ -905,6 +923,36 @@ export default class NoteDigestPlugin extends Plugin {
           throw new Error('原文已修改，请重新打开 Digest。');
         }
       };
+      if (!selection && !batch) {
+        // Opening the reading notes has no network fallback. Digest is the explicit pre-read action.
+        await checkSource();
+        const cached = !regenerate && await cachedArticleProfile(plan,this.resultCache);
+        await checkSource();
+        if (cached) {
+          panel.renderArticleSummary(path,{...plan,profile:cached,overview:cached.overview,sections:cached.sections},
+            '已读取本机文章资料。',false,undefined,intent==='cached');
+          return;
+        }
+        if (intent==='cached') {
+          new Notice('本机还没有这份正文的文章资料。点「Digest 全文」可通读正文并生成。');
+          return;
+        }
+        panel.renderArticleSummary(path,plan,'正在通读正文，整理摘要、术语和人物关系…',true);
+        const key=this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
+        const profile=await prepareArticleProfile(plan,key ?? '',requestUrl,{
+          cache:this.resultCache,checkCurrent:checkSource,regenerate,
+          onProgress:(done,total)=>{
+            if (isCurrent() && !job.cancelled && done<total) {
+              panel!.renderArticleSummary(path,plan,done===total-1 ? '正在综合全文资料…' :
+                `正在分组通读，已完成 ${done}/${total-1} 组…`,true);
+            }
+          },
+        });
+        checkActive();
+        article={...plan,profile,overview:profile.overview,sections:profile.sections};
+        panel.renderArticleSummary(path,article);
+        return;
+      }
       const renderRequest = () => {
         checkActive();
         if (!article) return;
@@ -922,7 +970,8 @@ export default class NoteDigestPlugin extends Plugin {
     } catch (error) {
       if (!isCurrent() || job.cancelled) return;
       const message = error instanceof Error ? error.message : '摘要失败，请重试。';
-      if (panel) panel.renderArticleSummary(path, stale ? undefined : article, message, false, selection);
+      if (intent==='cached') new Notice(message);
+      else if (panel) panel.renderArticleSummary(path, stale ? undefined : article, message, false, selection);
       else new Notice(message);
     } finally {
       if (this.summaryJob === job) this.summaryJob = undefined;
@@ -954,23 +1003,21 @@ export default class NoteDigestPlugin extends Plugin {
       const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
       const result: ParagraphTranslation[] = [];
       const chunks = translationChunks(article, sectionAt(article, index));
-      const stored = !regenerate && await savedParagraphs(article);
-      for (const chunk of chunks) {
-        if (!current()) return;
-        const local = stored && articleTranslationParagraphs(article,chunk).map(row=>stored.get(row.start));
-        if (local && local.length && local.every(row=>row !== undefined)) {
-          result.push(...local);
-          continue;
-        }
-        result.push(...await translateArticlePart(article, chunk, key ?? '', requestUrl, {
-          cache: this.resultCache, regenerate,
-          onRequest: () => {
-            if (!current()) throw new Error('操作已取消。');
-            panel.renderSectionTranslation(article, index, returnScroll, [], '正在翻译本节…', true);
-          },
-        }));
-        if (!current()) return;
+      const checkCurrent = async () => {
+        if (!current()) throw new Error('操作已取消。');
         await this.checkArticleSource(article);
+        if (!current()) throw new Error('操作已取消。');
+      };
+      for (const chunk of chunks) {
+        // Use exactly the same saved-row and cache checks as full translation, within this section only.
+        const plan = planArticleTranslation({...article, parts:[chunk]});
+        const state = await translateArticle(selectTranslationVolume(plan), key ?? '', async input => {
+          panel.renderSectionTranslation(article, index, returnScroll, [], '正在翻译本节…', true);
+          return requestUrl(input);
+        }, {cache:this.resultCache, checkCurrent, regenerate, onProgress:()=>{}});
+        const rows = state.translations[0];
+        if (!rows) throw new Error(state.failures[0] ?? '本节没有可翻译的文字。');
+        result.push(...rows);
       }
       if (current()) panel.renderSectionTranslation(article, index, returnScroll, result);
     } catch (error) {

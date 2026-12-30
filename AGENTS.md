@@ -25,6 +25,7 @@
 - src/pdf-page.ts：识别查看器的当前页，并按同页文字的排列复原段落。
 - src/pdf-highlights.ts：按已渲染的 PDF 文字层恢复收藏高亮，并显示短暂的跳转提示。
 - src/article-summary.ts：全文摘要的本地分节与原文偏移。
+- src/article-profile.ts：主动通读和分组综合、资料校验及本机读取。区分仅查缓存与允许发起请求的入口，校验术语、人物所在节和摘要编号。
 - src/article-scope.ts 和 src/article-scope-dialog.ts：全文正文范围、批注核对、用户选择的本地复用与摘要重新定位。
 - src/saved-paragraphs.ts：核对旧版译文组的来源、位置和完整性，在本地恢复可复用的译文。
 - src/article-translation.ts：长选区和全文翻译的本地分篇、请求分批、进度、缓存与重试。

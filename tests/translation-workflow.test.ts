@@ -6,7 +6,7 @@ import {ResultCache} from '../src/result-cache';
 import {snapshot} from '../src/core';
 import {articleTranslationFinished, planArticleTranslation, type ArticleTranslation} from '../src/article-translation';
 import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
-import {planArticleSummary} from '../src/article-summary';
+import {planArticleSummary, type ArticleSummary} from '../src/article-summary';
 
 const bundled = await build({entryPoints:['src/main.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
 const require = createRequire(import.meta.url);
@@ -16,6 +16,11 @@ function workflow() {
   const file = {extension:'md',path};
   const requests: string[][] = [];
   const notices: string[] = [];
+  const guides: {article?:ArticleSummary; status?:string; busy?:boolean; expanded?:boolean}[] = [];
+  const plans: ArticleSummary[] = [];
+  const reads: {sections?:{id:number;paragraphs:string[]}[];groups?:unknown[]}[] = [];
+  const excerpts: string[] = [];
+  const sections: string[][] = [];
   const output: {state:ArticleTranslation; status?:string; busy?:boolean}[] = [];
   const doc = {source, file, writes:0, onRequest:()=>{}};
   const app = {workspace:{getActiveFile:()=>doc.file}, secretStorage:{getSecret:()=>'test'}};
@@ -26,6 +31,18 @@ function workflow() {
       const messages = JSON.parse(body).messages;
       assert.equal(messages.length,2);
       const payload = JSON.parse(messages[1].content);
+      const respond=(result:unknown)=>({status:200,json:{choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]}});
+      if (payload.section) {
+        excerpts.push(payload.section);
+        return respond({title:'选区',summary:'选区概览'});
+      }
+      if (payload.sections?.[0].paragraphs || payload.groups) {
+        reads.push(payload);
+        doc.onRequest();
+        return respond({overview:'文章概览',outline:['提出问题'],style:'随笔',people:[],
+          terms:[{term:'First',translation:'第一',meaning:'开头',section:0}],
+          sections:payload.sections?.map(({id}:{id:number})=>({id,title:'标题',summary:'摘要'}))});
+      }
       assert.deepEqual(Object.keys(payload),['paragraphs']);
       const {paragraphs} = payload;
       requests.push(paragraphs.map((p:any)=>p.text));
@@ -42,9 +59,14 @@ function workflow() {
     doc.source=change(doc.source); doc.writes++;
   }};
   plugin.resultCache = new ResultCache({load:()=>undefined,save:()=>{}});
-  plugin.openPanel = async()=>({clearResultHistory:()=>{},
+  plugin.openPanel = async()=>({clearResultHistory:()=>{}, contentEl:{scrollTop:0},
+    renderArticleSummary:(_:string,article?:ArticleSummary,status?:string,busy?:boolean,_selection?:unknown,expanded?:boolean)=>
+      guides.push({article,status,busy,expanded}),
+    renderArticleBatchPlan:(plan:ArticleSummary)=>plans.push(plan),
+    renderSectionTranslation:(_:unknown,_index:number,_scroll:number,rows:{translation:string}[])=>
+      sections.push(rows.map(row=>row.translation)),
     renderArticleTranslation:(state:ArticleTranslation,status?:string,busy?:boolean)=>output.push({state,status,busy})});
-  return {plugin,doc,requests,notices,output};
+  return {plugin,doc,requests,notices,output,guides,plans,reads,excerpts,sections};
 }
 
 test('full and long-selection toolbar actions call translation directly without a summary or a write', async () => {
@@ -216,4 +238,110 @@ test('removing the old overview after Digest allows one atomic save against the 
   await assert.rejects(plugin.saveOverview(newer),/再次变化/);
   assert.equal(doc.source,original+' AFTER');
   assert.equal(requests.length,0);
+});
+
+test('a profile is opt-in and reopens offline on the same reading text, even after saving the overview',async()=>{
+  const {plugin,doc,guides,notices,reads,requests,output}=workflow();
+  await plugin.openArticleProfile();
+  assert.match(notices.pop()!,/本机还没有/);
+  assert.equal(reads.length,0);
+  doc.source=source+'\n\n%% my private thoughts %%';
+  await plugin.summarizeCurrentArticle();
+  assert.deepEqual(reads,[{sections:[{id:0,paragraphs:['First','Read this.']},{id:1,paragraphs:['Second','Then this.']}]}]);
+  const article=guides.at(-1)!.article!;
+  assert.equal(article.profile?.terms[0].term,'First');
+  assert.equal(doc.writes,0);
+  await plugin.saveOverview(article);
+  plugin.collection.secretName='';
+  await plugin.openArticleProfile();
+  assert.equal(guides.at(-1)!.expanded,true);
+  assert.equal(guides.at(-1)!.article!.source,doc.source);
+  assert.deepEqual(guides.at(-1)!.article!.profile,article.profile);
+  await plugin.summarizeCurrentArticle();
+  assert.equal(guides.at(-1)!.article!.overview,'文章概览');
+  assert.equal(guides.at(-1)!.expanded,false);
+  assert.equal(reads.length,1);
+  plugin.collection.secretName='test';
+  await plugin.translateCurrentArticle();
+  assert.equal(output.at(-1)!.state.article.overview,'文章概览');
+  assert.deepEqual(requests,[['First','Read this.'],['Second','Then this.']]);
+  assert.equal(reads.length,1);
+  await plugin.retryDigest(guides.at(-1)!.article,true);
+  assert.equal(reads.length,2);
+  doc.source+='\n\nChange.';
+  await plugin.openArticleProfile();
+  assert.match(notices.pop()!,/本机还没有/);
+  assert.equal(reads.length,2);
+  assert.equal(doc.writes,1);
+});
+
+test('large pre-reads require an explicit action on the same note and a still-valid plan',async()=>{
+  const {plugin,doc,guides,plans,reads}=workflow();
+  doc.source=Array.from({length:43},(_,i)=>'## Topic '+i+'\n\nOne example.').join('\n\n');
+  await plugin.summarizeCurrentArticle();
+  assert.equal(plans.length,1);
+  assert.equal(reads.length,0);
+  const previous=doc.source;
+  doc.source+=' Edit.';
+  await plugin.readWholeArticle(plans[0]);
+  assert.equal(reads.length,0);
+  doc.source=previous;
+  await plugin.readWholeArticle(plans[0]);
+  assert.deepEqual(reads.map(r=>r.sections?.length??r.groups?.length),[32,11,2]);
+  const complete=guides.at(-1)!.article!;
+  assert.equal(complete.profile?.sections.length,43);
+  await plugin.openArticleProfile();
+  assert.equal(guides.at(-1)!.expanded,true);
+  doc.file={extension:'md',path:'other.md'};
+  await plugin.retryDigest(complete,true);
+  assert.equal(reads.length,3);
+});
+
+test('selected-text retries never turn into pre-reading, even if all the body was selected',async()=>{
+  const {plugin,doc,guides,excerpts,reads}=workflow();
+  doc.source='One example.';
+  const selection=snapshot(path,doc.source,doc.source);
+  plugin.latestSelection=async()=>({selection});
+  await plugin.summarizeSelection();
+  assert.equal(guides.at(-1)!.article!.selection,selection);
+  await plugin.retryDigest(guides.at(-1)!.article,true);
+  assert.deepEqual(excerpts,[doc.source,doc.source]);
+  assert.equal(reads.length,0);
+});
+
+test('a cancelled or outdated pre-read never becomes a saved article profile',async()=>{
+  for (const edit of [true,false]) {
+    const {plugin,doc,guides,reads,notices}=workflow();
+    doc.onRequest=()=>{ if (edit) doc.source+=' Edit.'; else plugin.stopArticleSummary(); };
+    await plugin.summarizeCurrentArticle();
+    assert.equal(guides.some(g=>g.article?.profile),false);
+    doc.source=source;
+    await plugin.openArticleProfile();
+    assert.match(notices.at(-1)!,/本机还没有/);
+    assert.equal(reads.length,1);
+    assert.equal(doc.writes,0);
+  }
+});
+
+test('translating a partially studied section after Digest sends only its missing paragraphs',async()=>{
+  const {plugin,doc,requests,output,reads,sections,guides}=workflow();
+  doc.source='First.\n\nSecond.\n\nThird.\n\nLast.\n\n# Another\n\nOther text.';
+  const selection=snapshot(path,doc.source,'Second.\n\nThird.');
+  plugin.latestSelection=async()=>({selection});
+  await plugin.runSelectionAction('translate');
+  const state=output.at(-1)!.state;
+  state.translations[0]![0].translation='旧的第二段';
+  await plugin.writeArticleTranslation(state,false);
+  await plugin.summarizeCurrentArticle();
+  assert.doesNotMatch(JSON.stringify(reads),/旧的第二段|note-digest/);
+  const guide=guides.at(-1)!.article!;
+  await plugin.translateSection(guide,0,0);
+  assert.deepEqual(requests,[['Second.','Third.'],['First.','Last.']]);
+  assert.deepEqual(sections.at(-1),['中文First.','旧的第二段','中文Third.','中文Last.']);
+  await plugin.translateSection(guide,0,0);
+  assert.equal(requests.length,2);
+  await plugin.translateSection(guide,0,0,true);
+  assert.deepEqual(requests[2],['First.','Second.','Third.','Last.']);
+  assert.equal(reads.length,1);
+  assert.equal(doc.writes,1);
 });

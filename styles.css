@@ -132,3 +132,14 @@
   border-inline-start: 2px solid var(--background-modifier-border); padding-inline-start: 1em;
 }
 .note-digest-reader[data-mode="chinese"] .note-digest-reader-pair { border: none; padding-block: 0.6em; }
+
+.note-digest-profile {
+  padding: 10px 12px; margin-block: 14px; border-radius: var(--radius-m);
+  background: var(--background-secondary); overflow-wrap: anywhere;
+}
+.note-digest-profile > summary { cursor: pointer; color: var(--text-accent); font-size: var(--font-ui-small); }
+.note-digest-profile h5 { margin: 1.1em 0 0.4em; font-size: var(--font-ui-small); color: var(--text-muted); }
+.note-digest-profile ol { padding-inline-start: 1.4em; }
+.note-digest-profile p, .note-digest-profile li, .note-digest-profile-entry { user-select: text; line-height: 1.6; }
+.note-digest-profile-entry { padding-block: 6px; }
+.note-digest-profile-entry + .note-digest-profile-entry { border-top: 1px solid var(--background-modifier-border); }

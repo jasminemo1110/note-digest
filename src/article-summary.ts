@@ -1,6 +1,7 @@
 import { articleBody, articleStart, frontmatterEnd, paragraphRanges, readingProjection, savedSummaryRanges, SUMMARY_CALLOUT, SUMMARY_START, SUMMARY_END } from './anchors';
 import { escapeMarkdown, rebaseSelectionAfterInsertion, type SelectionSnapshot, type SidebarSelection, type InsertionReceipt } from './core';
 import { parseMarkdown, proseText } from './markdown-source';
+import type { ArticleProfile } from './article-profile';
 import type { RootContent } from 'mdast';
 
 const SECTION_TARGET = 1800;
@@ -20,6 +21,7 @@ export interface ArticleSummary {
   supplements?: ArticleSupplement[];
   sections: SectionSummary[];
   overview?: string;
+  profile?: ArticleProfile;
   batches?: DigestBatch[];
   batch?: {index: number; total: number; label?: string};
 }

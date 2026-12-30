@@ -111,12 +111,12 @@ export class DigestView extends ItemView {
     }
     return selection.text;
   }
-  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'pdf-page' | 'article-translation', pdf = false): void {
+  private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'profile' | 'pdf-page' | 'article-translation', pdf = false): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
     const modes = actions.createDiv({cls:'note-digest-modes',attr:{role:'group','aria-label':'使用场景'}});
     const study = modes.createEl('button', {text:'英语学习'});
     const article = modes.createEl('button', {text:'文章阅读'});
-    let articleMode = mode === 'full' || mode === 'article-translation';
+    let articleMode = mode === 'full' || mode === 'profile' || mode === 'article-translation';
     for (const button of [study, article]) {
       // Keep both the live selection and the current result when changing tools.
       button.onmousedown = event => event.preventDefault();
@@ -133,6 +133,7 @@ export class DigestView extends ItemView {
       ['Digest 选中段落', 'summarize', 'study', () => this.plugin.summarizeSelection(this.selectionView)],
       ['Digest 全文', 'full', 'article', () => this.plugin.summarizeCurrentArticle()],
       ['翻译全文', 'article-translation', 'article', () => this.plugin.translateCurrentArticle()],
+      ['文章资料', 'profile', 'article', () => this.plugin.openArticleProfile()],
     ] as const;
     const tools = choices.map(([label, action, group, run]) => {
       const button = actions.createEl('button', {text:label, attr:{'aria-pressed':String(action === mode)}});
@@ -151,7 +152,7 @@ export class DigestView extends ItemView {
     const hint = el.createEl('p', {cls:'note-digest-muted note-digest-mode-hint'});
     const studyHint = !mode ? '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。' :
       mode === 'idle' ? '已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。' : '';
-    const articleHint = '「Digest 全文」生成摘要。也可直接点「翻译全文」逐段对照。';
+    const articleHint = '「Digest 全文」通读正文并整理摘要、术语等。「文章资料」只查看本机结果。';
     this.syncToolbar = activePdf => {
       const showArticle = articleMode && !activePdf;
       modes.hidden = study.hidden = article.hidden = activePdf;
@@ -579,7 +580,11 @@ export class DigestView extends ItemView {
     el.createEl('h3', {text:article.path.split('/').at(-1)!.replace(/\.md$/, '')});
     el.createEl('p', {text:`正文共 ${article.parts.length} 节，已按原文顺序分为 ${batches.length} 篇。每篇最多处理 ${MAX_SECTIONS} 节。`});
     const actions = el.createDiv({cls:'note-digest-actions'});
-    const first = actions.createEl('button', {text:'从第 1 篇开始', cls:'mod-cta'});
+    if (!article.selection) {
+      actions.createEl('button',{text:'通读全部并生成文章资料',cls:'mod-cta'}).onclick =
+        () => { void this.plugin.readWholeArticle(article); };
+    }
+    const first = actions.createEl('button', {text:'从第 1 篇开始'});
     first.onclick = () => { void this.plugin.openDigestBatch(article, 0); };
     const details = el.createEl('details');
     details.createEl('summary', {text:'查看分篇范围'});
@@ -606,7 +611,39 @@ export class DigestView extends ItemView {
     const ranges = actions.createEl('button', {text:'查看分篇'});
     ranges.onclick = () => { void this.plugin.summarizeCurrentArticle(); };
   }
-  renderArticleSummary(path: string, article?: ArticleSummary, status = '', running = false, requestedSelection?: DigestSelection): void {
+  private renderProfile(el:HTMLElement, article:ArticleSummary, expanded:boolean):void {
+    const profile=article.profile;
+    if (!profile) return;
+    const box=el.createEl('details',{cls:'note-digest-profile'});
+    box.open=expanded;
+    box.createEl('summary',{text:`文章资料 · ${profile.terms.length} 个术语 · ${profile.people.length} 个人物或机构`});
+    box.createEl('h5',{text:'论证与结构'});
+    const outline=box.createEl('ol');
+    for (const step of profile.outline) outline.createEl('li',{text:step});
+    if (profile.terms.length) {
+      box.createEl('h5',{text:'本文术语与建议译法'});
+      for (const item of profile.terms) {
+        const row=box.createDiv({cls:'note-digest-profile-entry'});
+        row.createEl('strong',{text:item.term,attr:{lang:'en'}});
+        row.createEl('span',{text:' · '+item.translation});
+        row.createEl('div',{text:item.meaning});
+        row.createEl('small',{text:`第 ${item.section+1} 节`,cls:'note-digest-muted'});
+      }
+    }
+    if (profile.people.length) {
+      box.createEl('h5',{text:'人物与机构关系'});
+      for (const item of profile.people) {
+        const row=box.createDiv({cls:'note-digest-profile-entry'});
+        row.createEl('strong',{text:item.name});
+        row.createEl('div',{text:item.description});
+        row.createEl('small',{text:`第 ${item.section+1} 节`,cls:'note-digest-muted'});
+      }
+    }
+    box.createEl('h5',{text:'文风与翻译建议'});
+    box.createEl('p',{text:profile.style});
+  }
+  renderArticleSummary(path: string, article?: ArticleSummary, status = '', running = false, requestedSelection?: DigestSelection,
+      expandProfile = false): void {
     const selection = article?.selection ?? requestedSelection;
     if (selection) this.selectionView = selection;
     else if (this.selectionView && (!('path' in this.selectionView) || this.selectionView.path !== path)) this.selectionView = undefined;
@@ -618,11 +655,11 @@ export class DigestView extends ItemView {
         source: source === undefined ? undefined : {path:article.path, source},
         restore: () => {
           this.selectionView = rememberedSelection;
-          this.renderArticleSummary(path, article, running ? '摘要已停止。' : status, false, requestedSelection);
+          this.renderArticleSummary(path, article, running ? '摘要已停止。' : status, false, requestedSelection,expandProfile);
         },
       };
     }
-    this.renderToolbar(el, selection ? 'summarize' : 'full');
+    this.renderToolbar(el, selection ? 'summarize' : expandProfile ? 'profile' : 'full');
     const title = path ? path.split('/').at(-1)!.replace(/\.md$/, '') : '侧栏选区';
     el.createEl('h3', {text:title, cls:'note-digest-original'});
     const batch = article?.batch;
@@ -655,6 +692,7 @@ export class DigestView extends ItemView {
       this.claudianContexts.set(overview, batch ? {title:`${title} · 第 ${batch.index + 1} 篇`} :
         selection ? {title, source:selection.text} : {title});
       if (path) this.renderOverviewSave(el, article);
+      this.renderProfile(el,article,expandProfile);
       if (article.parts.length === 1) this.renderSectionActions(el, article, 0);
     }
     if (article?.sections.length && article.parts.length > 1) {
@@ -662,7 +700,7 @@ export class DigestView extends ItemView {
       el.createEl('h4', {text:heading});
       article.sections.forEach((section, index) => {
         const row = el.createDiv({cls:'note-digest-paragraph'});
-        row.createEl('h5', {text:section.title, cls:'note-digest-original'});
+        row.createEl('h5', {text:article.profile ? `第 ${index+1} 节 · ${section.title}` : section.title, cls:'note-digest-original'});
         const part = article.parts[index];
         const summary = row.createEl('p', {text:section.summary, cls:'note-digest-result'});
         this.claudianContexts.set(summary, {title:`${title} · ${section.title}`, source:sectionSource(article, part).text.trim()});
