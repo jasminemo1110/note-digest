@@ -18,6 +18,8 @@ import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
 import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
+import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
+import { createTranslationNote, getTranslationRows, translationExport, type TranslationSource } from './translation-export';
 import { TranslationFolds } from './translation-folds';
 import { changeArticleTranslation, changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
@@ -36,6 +38,7 @@ export default class NoteDigestPlugin extends Plugin {
   resultCache!: ResultCache;
   get secretName(): string { return this.collection.secretName; }
   private generation = 0;
+  private readonly exporting = new Set<string>();
   private readonly translationFolds = new TranslationFolds();
   private stopped = false;
   private quoteBusy = false;
@@ -62,6 +65,7 @@ export default class NoteDigestPlugin extends Plugin {
     this.storage = vaultStorage(this.app, value => this.saveData(value));
     this.collection = new CollectionStore(loadCollection(data), this.storage);
     this.registerView(VIEW_TYPE, leaf => new DigestView(leaf, this));
+    this.registerView(READER_TYPE, leaf => new TranslationReader(leaf, this));
     this.addSettingTab(new DigestSettings(this.app, this));
     this.addRibbonIcon('book-open-text', '打开 Note Digest', () => { void this.openPanel(); });
     this.addCommand({ id: 'open-learning-panel', name: '打开学习侧栏', callback: () => { void this.openPanel(); } });
@@ -189,12 +193,15 @@ export default class NoteDigestPlugin extends Plugin {
       }
     });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      this.markReadersChanged(oldPath);
       void this.collection.rename(oldPath, file.path).then(() => this.refreshHighlights()).catch(() => new Notice('收藏来源路径更新失败，请重新加载后检查。'));
     }));
     this.registerEvent(this.app.vault.on('delete', file => {
+      this.markReadersChanged(file.path);
       void this.collection.rename(file.path, null).then(() => this.refreshHighlights()).catch(() => new Notice('收藏来源状态更新失败。'));
     }));
     this.registerEvent(this.app.vault.on('modify', file => {
+      this.markReadersChanged(file.path);
       if (file instanceof TFile && file.extension.toLowerCase() === 'pdf') this.syncPdfHighlights(source => source === file);
     }));
     this.registerEvent(this.app.workspace.on('active-leaf-change', leaf => {
@@ -643,6 +650,82 @@ export default class NoteDigestPlugin extends Plugin {
     if (navigation === 'new') panel.clearResultHistory();
     return !navigation || navigation === 'new' || panel.rememberResult(navigation.region);
   }
+  private markReadersChanged(path: string): void {
+    for (const {view} of this.app.workspace.getLeavesOfType(READER_TYPE)) {
+      if (view instanceof TranslationReader) view.sourceChanged(path);
+    }
+  }
+
+  // A reading tab has no active Markdown file. Verify its own source, never a different active tab.
+  private async verifyReadingSource(target: TranslationSource): Promise<void> {
+    const {article} = firstTranslation(target);
+    const expected = articleFileSource(article);
+    if (expected !== undefined && await this.storage.read(article.path) !== expected) {
+      throw new Error('原文已修改或移动，请重新打开翻译。');
+    }
+    if (this.stopped) throw new Error('Note Digest 已关闭。');
+  }
+
+  async openTranslationReader(target: TranslationSource): Promise<void> {
+    try {
+      const rows = getTranslationRows(target);
+      await this.verifyReadingSource(target);
+      const workspace = this.app.workspace;
+      let leaf = workspace.getLeavesOfType(READER_TYPE).find(({view}) =>
+        view instanceof TranslationReader && view.accepts(target));
+      if (!leaf) {
+        leaf = workspace.getLeaf('tab');
+        await leaf.setViewState({type:READER_TYPE, active:true});
+      }
+      await workspace.revealLeaf(leaf);
+      if (!(leaf.view instanceof TranslationReader)) throw new Error('无法打开双语阅读。');
+      await this.verifyReadingSource(target);
+      leaf.view.present(target, rows);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '无法打开双语阅读。');
+    }
+  }
+
+  async openReaderSource(target: TranslationSource, offset?: number): Promise<void> {
+    try {
+      const {article} = firstTranslation(target);
+      await this.verifyReadingSource(target);
+      const file = this.app.vault.getFileByPath(article.path);
+      if (!file) throw new Error('未找到原文。');
+      const workspace = this.app.workspace;
+      const existing = workspace.getLeavesOfType('markdown').find(({view}) => view instanceof MarkdownView && view.file === file);
+      const line = offset === undefined ? undefined : article.source.slice(0, offset).split('\n').length - 1;
+      const leaf = existing ?? workspace.getLeaf('tab');
+      await leaf.openFile(file, {active:true, eState:line === undefined ? {} : {line}});
+      await workspace.revealLeaf(leaf);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '无法定位原文。');
+    }
+  }
+
+  async copyTranslation(target: TranslationSource): Promise<void> {
+    try {
+      const {text} = translationExport(target);
+      await this.verifyReadingSource(target);
+      await navigator.clipboard.writeText(text);
+      new Notice('已复制纯译文。');
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '无法复制译文。');
+    }
+  }
+
+  async exportTranslation(target: TranslationSource): Promise<void> {
+    const {path} = firstTranslation(target).article;
+    if (this.exporting.has(path)) { new Notice('正在导出这篇笔记的译文。'); return; }
+    this.exporting.add(path);
+    try {
+      const saved = await createTranslationNote(this.app.vault, target, () => this.verifyReadingSource(target));
+      new Notice(`纯译文已保存到「${saved}」。`);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '导出失败，原文未改动。');
+    } finally { this.exporting.delete(path); }
+  }
+
   translateCurrentArticle(): Promise<void> {
     return this.showArticleTranslation({}, 'new');
   }
@@ -925,6 +1008,11 @@ export default class NoteDigestPlugin extends Plugin {
     workspace.iterateAllLeaves(leaf => {
       const {view} = leaf;
       const root = leaf.getRoot();
+      if (view instanceof TranslationReader) {
+        const english = view.selectedEnglish(selection, includeContext);
+        if (english) selected = {selection:english, navigation:'new'};
+        return !!selected;
+      }
       if (!(view instanceof DigestView) && root !== workspace.leftSplit && root !== workspace.rightSplit) return;
       if (view instanceof MarkdownView || view.getViewType() === 'pdf' || view.containerEl.checkVisibility?.() === false) return;
       if (view instanceof DigestView) {

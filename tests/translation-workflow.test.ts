@@ -130,3 +130,28 @@ test('a damaged translation marker prevents any request containing generated or 
   assert.equal(requests.length,0);
   assert.match(output.at(-1)!.status!, /标记不完整/);
 });
+
+test('export verifies its own source when the active tab is a reader, blocks duplicate clicks and rejects stale results',async()=>{
+  const {plugin,doc,requests,output,notices}=workflow();
+  const files=new Map<string,string>();
+  plugin.app.vault={
+    getAbstractFileByPath:(path:string)=>files.has(path)?{}:null,
+    create:async(path:string,contents:string)=>files.set(path,contents),
+  };
+  await plugin.translateCurrentArticle();
+  const state=output.at(-1)!.state;
+  const before=requests.length;
+  plugin.app.workspace.getActiveFile=()=>null;
+  await Promise.all([plugin.exportTranslation(state),plugin.exportTranslation(state)]);
+  assert.equal(files.size,1);
+  assert.deepEqual([...files.keys()],['a - 译文.md']);
+  assert.match(notices.at(-1)!,/已保存/);
+  assert.equal(doc.writes,0);
+  assert.equal(doc.source,source);
+  doc.source+=' manual edit';
+  await plugin.exportTranslation(state);
+  await plugin.openTranslationReader(state);
+  assert.equal(files.size,1);
+  assert.match(notices.at(-1)!,/已修改/);
+  assert.equal(requests.length,before);
+});

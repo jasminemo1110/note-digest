@@ -855,3 +855,90 @@ test('bulk insertion and undo are explicit, display the record count and restore
   assert.match(document.body.textContent!, /原文已修改/);
   assert.equal(button('将全文译文加入原文').disabled,false);
 });
+
+const bundledReader = await build({entryPoints:['src/translation-reader.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
+function readerFixture() {
+  const {document,calls,plugin,view} = setup();
+  class ItemView {contentEl=document.createElement('div');constructor(){document.body.append(this.contentEl);}}
+  const module={exports:{} as any};
+  new Function('require','module','exports',bundledReader.outputFiles[0].text)(()=>({ItemView}),module,module.exports);
+  const reader = new module.exports.TranslationReader({},plugin);
+  const button = (label:string) => Array.from(document.querySelectorAll('button')).find(b=>b.textContent===label)!;
+  const state = selectTranslationVolume(planArticleTranslation(planArticleSummary('Notes/Article.md','A simple paragraph.\n\nRead on.')));
+  const rows = articleTranslationParagraphs(state.article,state.article.parts[0]).map((p,i)=>({...p,translation:i?'再读一段。':'<img src=x> 简短的段落。'}));
+  state.translations=[rows];
+  Object.assign(plugin,{
+    exportTranslation:async(target:unknown)=>calls.push(['export',target]),
+    copyTranslation:async(target:unknown)=>calls.push(['copy',target]),
+    openReaderSource:async(...args:unknown[])=>calls.push(['source',...args]),
+    openTranslationReader:async(target:unknown)=>calls.push(['reader',target]),
+  });
+  return {document,calls,reader,button,view,rows,state};
+}
+
+test('complete results open the reader or export directly, without inserting into the source',async()=>{
+  const {view,button,state,calls} = readerFixture();
+  view.renderArticleTranslation({...state,translations:[null]});
+  assert.ok(!button('双语阅读') && !button('导出纯译文'));
+  view.renderArticleTranslation(state);
+  assert.deepEqual(calls,[]);
+  button('双语阅读').click();
+  button('导出纯译文').click();
+  assert.deepEqual(calls,[['reader',state],['export',state]]);
+});
+
+test('reader switches the same pairs among three modes, isolates English lookups and exports only on request',async()=>{
+  const {reader,document,button,state,rows,calls} = readerFixture();
+  await reader.onOpen();
+  reader.present(state,rows);
+  const root=reader.contentEl as HTMLElement;
+  const first=root.querySelector<HTMLElement>('.note-digest-reader-original')!;
+  assert.equal(root.dataset.mode,'columns');
+  assert.equal(root.querySelectorAll('.note-digest-reader-pair').length,2);
+  assert.ok(!root.querySelector('img'));
+  const range=document.createRange();
+  range.setStart(first.firstChild!,2);
+  range.setEnd(first.firstChild!,8);
+  const selected=document.getSelection()!;
+  selected.addRange(range);
+  assert.deepEqual(reader.selectedEnglish(selected,true),{sidebar:true,text:'simple',context:'A simple paragraph.',contextOffset:2});
+  button('上下对照').click();
+  assert.equal(root.dataset.mode,'stacked');
+  assert.equal(button('上下对照').getAttribute('aria-pressed'),'true');
+  button('仅看译文').click();
+  assert.ok(first.hidden);
+  assert.ok(!reader.selectedEnglish(selected,true));
+  assert.equal(root.querySelectorAll('.note-digest-reader-original:not([hidden])').length,0);
+  button('左右对照').click();
+  assert.equal(first,root.querySelector('.note-digest-reader-original'));
+  assert.equal(first.hidden,false);
+  assert.deepEqual(calls,[]);
+  button('复制译文').click();
+  button('导出纯译文').click();
+  button('回到原文').click();
+  assert.deepEqual(calls,[['copy',state],['export',state],['source',state,0]]);
+  reader.sourceChanged('Other.md');
+  assert.equal(root.querySelector('.note-digest-reader-status')!.textContent,'');
+  reader.sourceChanged(state.article.path);
+  assert.match(root.querySelector('.note-digest-reader-status')!.textContent!,/原文有变化/);
+  await reader.onClose();
+  assert.equal(root.children.length,0);
+});
+
+test('reader changes layout around the first visible pair and can still switch to columns in a small pane',async()=>{
+  const {reader,state,rows,button} = readerFixture();
+  await reader.onOpen();
+  const root = reader.contentEl as HTMLElement;
+  Object.defineProperty(root,'clientWidth',{value:480});
+  reader.present(state,rows);
+  assert.equal(root.dataset.mode,'stacked');
+  const scroll=root.querySelector<HTMLElement>('.note-digest-reader-scroll')!;
+  const pairs=root.querySelectorAll<HTMLElement>('.note-digest-reader-pair');
+  scroll.scrollTop=420;
+  scroll.getBoundingClientRect=()=>({top:50} as DOMRect);
+  pairs[0].getBoundingClientRect=()=>({top:-110,bottom:30,height:140} as DOMRect);
+  pairs[1].getBoundingClientRect=()=>({top:root.dataset.mode==='stacked'?30:-100,bottom:160,height:260} as DOMRect);
+  button('左右对照').click();
+  assert.equal(scroll.scrollTop,290);
+  assert.equal(root.dataset.mode,'columns');
+});

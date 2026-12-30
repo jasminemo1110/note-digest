@@ -26,6 +26,8 @@
 - src/article-summary.ts：全文摘要的本地分节与原文偏移。
 - src/article-translation.ts：长选区和全文翻译的本地分篇、请求分批、进度、缓存与重试。
 - src/section-translation.ts：构建分节、选区、分篇和全文译文的写入与撤销，核对生成区块、原文和 Markdown 结构。
+- src/translation-reader.ts：独立阅读标签页、逐段对齐和切换版式，不把正文写入工作区状态。
+- src/translation-export.ts：按原文重新核对已完成的段落，提供纯文本和转义后的 Markdown。仅用户点击导出后允许独占新建译文笔记。
 - src/translation-folds.ts：在当前 Markdown 视图开合译文，兼容旧框和滚动渲染，不改笔记。
 - src/reading-layout.ts：长选区判断、本地段落范围、结果展示规则。
 - src/reading-actions.ts：展示用精简语境和阅读快捷键保护；不改变 AI 分析上下文。

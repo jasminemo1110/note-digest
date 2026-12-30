@@ -8,6 +8,7 @@ import { makeAnchor } from './anchors';
 import { isLongSelection, resultMode, showAssessment, type ParagraphTranslation } from './reading-layout';
 import { articleTranslationFinished, planArticleTranslation, MAX_TRANSLATION_WORDS, MAX_TRANSLATION_BATCHES, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { savedSectionTranslation, savedTranslationGroup } from './section-translation';
+import type { TranslationSource } from './translation-export';
 import type { PdfPageSource, PdfPageTranslation } from './pdf-page';
 import { explanationHeadword, canCollectSelection, contextExpressionSelection, isEnglishWord, translationInsertion, ASSESSMENT_LABELS, rebaseSelectionAfterInsertion, type InsertionReceipt, type Action, type ContextExpression, type DigestResult, type DigestSelection, type PdfSelection, type SelectionSnapshot, type SidebarSelection } from './core';
 export const VIEW_TYPE = 'note-digest-learning';
@@ -441,6 +442,7 @@ export class DigestView extends ItemView {
     if (busy) {
       actions.createEl('button', {text:'停止翻译'}).onclick = () => this.plugin.stopArticleTranslation();
     } else {
+      if (complete) this.renderReadingActions(actions, state);
       if (articlePartIsLocated(article)) {
         const undo = !!savedTranslationGroup(article);
         if (undo || complete) this.renderWriteArticle(actions, state, undo);
@@ -483,6 +485,23 @@ export class DigestView extends ItemView {
     });
     display.state = state;
     this.translationDisplay = display;
+  }
+  private renderReadingActions(actions: HTMLElement, target: TranslationSource): void {
+    const article = 'article' in target ? target.article : target[0].article;
+    const read = actions.createEl('button', {text:'双语阅读', cls:'mod-cta', attr:{title:'在新标签页切换左右对照、上下对照或仅看译文'}});
+    read.onclick = async () => {
+      read.disabled = true;
+      try { await this.plugin.openTranslationReader(target); } finally { read.disabled = false; }
+    };
+    const label = article.path ? (article.batch ? '导出本篇译文' : '导出纯译文') : '复制译文';
+    const save = actions.createEl('button', {text:label, attr:{title:article.path ? '在原文目录新建仅含译文的 Markdown 笔记' : '复制中文段落'}});
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        if (article.path) await this.plugin.exportTranslation(target);
+        else await this.plugin.copyTranslation(target);
+      } finally { save.disabled = false; }
+    };
   }
   private renderWriteArticle(actions: HTMLElement, state: ArticleTranslation, undo: boolean): void {
     const scope = state.article.selection ? '选区' : state.article.batch ? '本篇' : '全文';
