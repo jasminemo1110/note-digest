@@ -14,6 +14,14 @@
 
 provider 仅请求和返回结构化值，限制响应字段长度。DOM 使用纯文本；写入 Markdown 转义特殊字符。源文本明确作为不可信引用数据传入提示词。固定 HTTPS provider endpoint，避免任意 endpoint 收集密钥。网络失败提示不泄露响应体、选区或密钥。
 
+### Markdown 全文翻译的请求范围与估算依据（2026-12-30）
+
+已核对 0.3.70 的 [分节](../src/article-summary.ts)、[翻译分批](../src/article-translation.ts)和 [API 请求](../src/provider.ts)。本地先按标题、访谈提问、段落和长度分节，再按每篇 5,000 英文词、40 批的限制组织翻译。当前使用 `deepseek-flash` 非思考模式，每次翻译最多输出 8,192 tokens，插件等待 60 秒。模型官方上下文为 1M tokens。能一次读入全文与能稳定返回完整译文需要分别判断。
+
+[Chat Completions 接口](https://api-docs.deepseek.com/zh-cn/guides/multi_round_chat/)不自动继承历史。当前全文翻译仅发送当批待译段落，已命中本地缓存的小节也可能从当批请求中省去。若以后让后文参考前文，需显式提供上下文，并分别确定哪些段落供参考、哪些段落要输出。全文预读、跨批参考与术语表均为讨论方案，尚未改变发送范围。
+
+按当日 [DeepSeek 人民币价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)和 [Token 换算](https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/)估算，假设 5,000 英文词含空格标点共 30,000 字符，约 9,000 输入 tokens。若首次通读含指令和段号共输入 10,000、输出提纲及术语表 1,500，按未命中服务端缓存计算，空闲时段约 0.016 元，高峰约 0.032 元。此为假设用量，未实测。后续翻译另计，实际费用需按各次响应的 `usage` 和当时单价计算。
+
 ## 存储演进
 
 第一增量临时结果仅驻内存，设置仅存 SecretStorage 名称；收藏随后采用版本化模型，以文档稳定 ID + 语境 + 选中形式去重，目标文档使用记录标识做幂等追加。不得让 AI 生成身份标识。
