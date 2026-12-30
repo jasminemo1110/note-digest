@@ -19,7 +19,7 @@ import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { TranslationFolds } from './translation-folds';
-import { changeSectionTranslation } from './section-translation';
+import { changeArticleTranslation, changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
 import { isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection, waitForPdfTextLayer } from './pdf-selection';
 import { flashPdfRange, watchPdfHighlights } from './pdf-highlights';
@@ -858,6 +858,18 @@ export default class NoteDigestPlugin extends Plugin {
     } catch (error) {
       if (current()) panel.renderSectionTranslation(article, index, returnScroll, [], error instanceof Error ? error.message : '翻译失败。');
     }
+  }
+  async writeArticleTranslation(state: ArticleTranslation, undo: boolean) {
+    const {article} = state;
+    const generation = this.generation;
+    await this.checkArticleSource(article);
+    const change = await changeArticleTranslation(state, undo);
+    await this.storage.update(article.path, current => {
+      if (this.stopped || this.generation !== generation || this.app.workspace.getActiveFile()?.path !== article.path ||
+          current !== article.source) throw new Error('原文或当前操作已变化，未改动笔记。请重新打开翻译。');
+      return change.state.article.source;
+    });
+    return change;
   }
   async writeSectionTranslation(article: ArticleSummary, index: number, paragraphs: ParagraphTranslation[], undo = false): Promise<ArticleSummary> {
     await this.checkArticleSource(article);

@@ -1,4 +1,5 @@
-import { articleTranslationParagraphs, type ArticlePart, type ArticleSummary } from './article-summary';
+import { assertNoBrokenTranslation } from './anchors';
+import { articleTranslationParagraphs, sectionSource, type ArticlePart, type ArticleSummary } from './article-summary';
 import { cachedArticleParagraphs, translateArticleParagraphs, type Transport } from './provider';
 import type { ParagraphTranslation } from './reading-layout';
 import type { ResultCache } from './result-cache';
@@ -95,6 +96,9 @@ export async function translateArticle(state: ArticleTranslation, key: string, t
   const {cache, checkCurrent, onProgress, retry, regenerate} = request;
   const {regeneratePending, ...base} = state;
   const {article, batches} = base;
+  if (article.path) {
+    for (const part of article.parts) assertNoBrokenTranslation(sectionSource(article, part).text);
+  }
   if (retry !== undefined && !batches[retry]) throw new Error('没有对应的翻译批次。');
   const translations = [...state.translations];
   const failures = {...state.failures};

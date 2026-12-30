@@ -7,7 +7,7 @@ import type { ClaudianExcerpt } from './claudian-draft';
 import { makeAnchor } from './anchors';
 import { isLongSelection, resultMode, showAssessment, type ParagraphTranslation } from './reading-layout';
 import { articleTranslationFinished, planArticleTranslation, MAX_TRANSLATION_WORDS, MAX_TRANSLATION_BATCHES, type ArticleTranslation, type TranslationPlan } from './article-translation';
-import { savedSectionTranslation } from './section-translation';
+import { savedSectionTranslation, savedTranslationGroup } from './section-translation';
 import type { PdfPageSource, PdfPageTranslation } from './pdf-page';
 import { explanationHeadword, canCollectSelection, contextExpressionSelection, isEnglishWord, translationInsertion, ASSESSMENT_LABELS, rebaseSelectionAfterInsertion, type InsertionReceipt, type Action, type ContextExpression, type DigestResult, type DigestSelection, type PdfSelection, type SelectionSnapshot, type SidebarSelection } from './core';
 export const VIEW_TYPE = 'note-digest-learning';
@@ -120,7 +120,6 @@ export class DigestView extends ItemView {
     ] as const;
     for (const [label, action, run] of choices) {
       const markdown = action === 'full' || action === 'summarize' || action === 'article-translation';
-      if (pdf && markdown) continue;
       const button = actions.createEl('button', {text:label, attr:{'aria-pressed':String(action === mode)}});
       if (markdown) button.dataset.noteDigestMarkdownAction = 'true';
       // Keep the text selection alive until the handler captures its current range.
@@ -135,7 +134,8 @@ export class DigestView extends ItemView {
       const button = folds.createEl('button', {text:expanded ? '展开本文译文' : '收起本文译文'});
       button.onclick = () => this.plugin.setTranslationFolds(expanded);
     }
-    this.updatePdfPageAction(this.app.workspace.getActiveFile()?.extension?.toLowerCase() === 'pdf');
+    const extension = this.app.workspace.getActiveFile()?.extension?.toLowerCase();
+    this.updatePdfPageAction(extension ? extension === 'pdf' : pdf);
   }
   updatePdfPageAction(active: boolean): void {
     const button = this.contentEl.querySelector<HTMLButtonElement>('.note-digest-translate-pdf-page');
@@ -441,6 +441,10 @@ export class DigestView extends ItemView {
     if (busy) {
       actions.createEl('button', {text:'停止翻译'}).onclick = () => this.plugin.stopArticleTranslation();
     } else {
+      if (articlePartIsLocated(article)) {
+        const undo = !!savedTranslationGroup(article);
+        if (undo || complete) this.renderWriteArticle(actions, state, undo);
+      }
       if (!complete) {
         const label = failed && state.batches.every(({first}, i) => failures[i] || translations[first]) ? '重试失败批次' : '继续翻译';
         actions.createEl('button', {text:label}).onclick = () => { void this.plugin.retryArticleTranslation(state); };
@@ -479,6 +483,25 @@ export class DigestView extends ItemView {
     });
     display.state = state;
     this.translationDisplay = display;
+  }
+  private renderWriteArticle(actions: HTMLElement, state: ArticleTranslation, undo: boolean): void {
+    const scope = state.article.selection ? '选区' : state.article.batch ? '本篇' : '全文';
+    const button = actions.createEl('button', {text:undo ? `撤销${scope}译文` : `将${scope}译文加入原文`});
+    const revision = this.renderRevision;
+    button.onclick = async () => {
+      for (const control of actions.querySelectorAll('button')) control.disabled = true;
+      try {
+        const result = await this.plugin.writeArticleTranslation(state, undo);
+        if (revision !== this.renderRevision) return;
+        this.selectionView = result.state.article.selection;
+        const feedback = undo ? `已撤销本次加入的 ${result.changed} 段译文。` :
+          `已加入 ${result.changed} 段译文。` + (result.skipped ? `另有 ${result.skipped} 段保留了原有译文。` : '');
+        this.renderArticleTranslation(result.state, feedback);
+      } catch (error) {
+        if (revision !== this.renderRevision) return;
+        this.renderArticleTranslation(state, error instanceof Error ? error.message : '未能写入笔记。');
+      }
+    };
   }
   renderArticleBatchPlan(article: ArticleSummary): void {
     const batches = article.batches;

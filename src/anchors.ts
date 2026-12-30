@@ -1,18 +1,17 @@
 /** Generated learning sections never become source material or contextual matches. */
 export const LEARNING_BOUNDARY = '\n\n<!-- note-digest:learning -->\n';
 export const LEARNING_HEADING = '## Note Digest 学习笔记';
-const learningSectionHeading = '\n\n' + LEARNING_HEADING;
 export const SUMMARY_CALLOUT = 'note-digest-summary';
 export const SUMMARY_START = '<!-- note-digest:summary -->';
 export const SUMMARY_END = '<!-- note-digest:summary-end -->';
 const summaryBlock = /^([ \t\r\n]*)<!-- note-digest:summary -->[ \t]*\r?\n\r?\n> \[!note-digest-summary\]\+ [^\r\n]+\r?\n(?:>[^\r\n]*\r?\n)+\r?\n<!-- note-digest:summary-end -->[ \t]*(?:\r?\n|$)/;
 export const SECTION_TRANSLATION_CALLOUT = 'note-digest-translation';
-const sectionTranslationBlock = /(?<nl>\r?\n)\k<nl><!-- note-digest:section-translation:(?<length>\d{1,8})(?::(?<paragraph>\d{1,8})\/(?<total>\d{1,8}))?:(?<digest>[0-9a-f]{64}) -->\k<nl>\k<nl>(?<content>> \[!note-digest-translation(?:\|paragraph)?\]-? (?:本节译文|译文)(?:\k<nl>>[^\r\n]*)*)\k<nl>\k<nl><!-- note-digest:section-translation-end -->\k<nl>\k<nl>/g;
+const sectionTranslationBlock = /(?<nl>\r?\n)\k<nl><!-- note-digest:section-translation:(?<length>\d{1,8})(?::(?<paragraph>\d{1,8})\/(?<total>\d{1,8}))?:(?<digest>[0-9a-f]{64})(?::(?<group>(?:whole|volume|selection)-[0-9a-f]{32}))? -->\k<nl>\k<nl>(?<content>> \[!note-digest-translation(?:\|paragraph)?\]-? (?:本节译文|译文)(?:\k<nl>>[^\r\n]*)*)\k<nl>\k<nl><!-- note-digest:section-translation-end -->\k<nl>\k<nl>/g;
 
 export function sectionTranslationRanges(source: string) {
   return [...source.matchAll(sectionTranslationBlock)].map(match => {
-    const {length, content, digest, paragraph, total} = match.groups!;
-    return {start: match.index, end: match.index + match[0].length, length: Number(length), content, digest,
+    const {length, content, digest, paragraph, total, group} = match.groups!;
+    return {start: match.index, end: match.index + match[0].length, length: Number(length), content, digest, ...(group && {group}),
       ...(paragraph !== undefined && {paragraph: Number(paragraph), total: Number(total)})};
   });
 }
@@ -24,6 +23,13 @@ function translationRanges(source: string) {
     start: match.index, end: match.index + match[0].length,
   }));
   return [...short, ...sectionTranslationRanges(source)].sort((a, b) => a.start - b.start);
+}
+
+/** Unrecognized plugin markup must not be included as English or overwritten. */
+export function assertNoBrokenTranslation(text: string): void {
+  if (/<!-- note-digest:section-translation|\[!note-digest-translation[|\]]/.test(text)) {
+    throw new Error('原文中的译文标记不完整，请检查译文框。未改动笔记。');
+  }
 }
 
 /** Omit saved translations for AI and section planning, with offsets back to the real note. */
@@ -79,19 +85,20 @@ export function articleBody(source: string): string {
 }
 
 function beforeLearningSection(source: string): string {
-  const boundary = source.indexOf(LEARNING_BOUNDARY);
-  if (boundary < 0) return source;
-  const headingStart = boundary - learningSectionHeading.length;
+  const marker = /\r?\n\r?\n<!-- note-digest:learning -->\r?\n/.exec(source);
+  if (!marker) return source;
+  const boundary = marker.index;
+  const headingStart = source.slice(0, boundary).match(/\r?\n\r?\n## Note Digest 学习笔记$/)?.index;
   // A marker below the heading stays inside that section when reordered in Outline.
-  if (headingStart >= 0 && source.startsWith(learningSectionHeading, headingStart)) {
+  if (headingStart !== undefined) {
     return source.slice(0, headingStart);
   }
-  const afterMarker = boundary + LEARNING_BOUNDARY.length;
+  const afterMarker = boundary + marker[0].length;
   // Content can be inserted between the hidden marker and the generated heading in a rendered editor.
   const tail = source.slice(afterMarker);
   const heading = /^## Note Digest 学习笔记[ \t]*\r?\n[ \t\r\n]*(?=<!-- note-digest:(?:group:(?:word|expression|quote)|record:[\w-]+) -->)/m.exec(tail);
   if (heading && tail.slice(0, heading.index).trim()) {
-    const hiddenMarker = LEARNING_BOUNDARY.replace(/[^\r\n]/g, ' ');
+    const hiddenMarker = marker[0].replace(/[^\r\n]/g, ' ');
     return source.slice(0, boundary) + hiddenMarker + tail.slice(0, heading.index);
   }
   return source.slice(0, boundary);

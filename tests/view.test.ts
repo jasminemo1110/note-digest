@@ -4,9 +4,9 @@ import {JSDOM} from 'jsdom';
 import {build} from 'esbuild';
 import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAnnotationRemoval,type DigestResult,type InsertionReceipt,type PdfSelection,type SelectionSnapshot} from '../src/core';
 import {proseText} from '../src/markdown-source';
-import {planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
+import {articleTranslationParagraphs,planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
 import {planArticleTranslation,selectTranslationVolume} from '../src/article-translation';
-import {changeSectionTranslation} from '../src/section-translation';
+import {changeArticleTranslation,changeSectionTranslation} from '../src/section-translation';
 import type {PdfPageSource, PdfPageTranslation} from '../src/pdf-page';
 const bundled=await build({entryPoints:['src/view.ts'],bundle:true,write:false,format:'cjs',external:['obsidian'],platform:'node'});
 function setup() {
@@ -72,9 +72,12 @@ test('PDF results open in the ordinary learning panel with page-specific indepen
   plugin.collection.recordsFor = (() => [{id:'pdf-card', kind:'word', anchor:{text:'compelling'}, result:explained,
     pdf:{page:4, offset:10}, unlocated:true, active:true, savedTo:['a.md']}]) as any;
   view.render(selection, explained, '', 'explain');
-  const labels = [...document.querySelectorAll('button')].map(button => button.textContent);
+  const labels = [...document.querySelectorAll('button:not([hidden])')].map(button => button.textContent);
   assert.deepEqual(labels.slice(0, 2), ['翻译', '语境解释']);
   assert.ok(!labels.includes('Digest 全文'));
+  assert.ok(!labels.includes('翻译全文'));
+  view.updatePdfPageAction(false);
+  assert.ok([...document.querySelectorAll('button:not([hidden])')].some(button => button.textContent === '翻译全文'));
   assert.ok(labels.includes('取消收藏高亮'));
   assert.ok(labels.includes('返回 PDF 原文'));
   assert.ok(document.querySelector('[aria-label="返回 PDF 第 4 页的原文"]'));
@@ -826,4 +829,29 @@ test('oversized translation plans wait for a chosen volume and never trigger Dig
   assert.deepEqual(calls,[]);
   [...document.querySelectorAll('button')].find(b=>b.textContent==='翻译第 2 篇')!.click();
   assert.deepEqual(calls,[[plan,1]]);
+});
+
+test('bulk insertion and undo are explicit, display the record count and restore the original action',async()=>{
+  const {view,document,plugin,calls}=setup();
+  const state=selectTranslationVolume(planArticleTranslation(planArticleSummary('a.md','One.\n\nTwo.')));
+  state.translations[0]=articleTranslationParagraphs(state.article,state.article.parts[0]).map(p=>({...p,translation:'中文。'}));
+  const button = (text:string) => [...document.querySelectorAll('button')].find(b=>b.textContent===text)!;
+  const event=new (domEvent(document))('click') as any;
+  (plugin as any).writeArticleTranslation = async (current:typeof state, undo:boolean)=>{
+    calls.push(undo);
+    return changeArticleTranslation(current,undo);
+  };
+  view.renderArticleTranslation(state);
+  assert.deepEqual(calls,[]);
+  await button('将全文译文加入原文').onclick!(event);
+  assert.match(document.body.textContent!, /已加入 2 段译文/);
+  assert.ok(!button('将全文译文加入原文'));
+  await button('撤销全文译文').onclick!(event);
+  assert.match(document.body.textContent!, /已撤销本次加入的 2 段译文/);
+  assert.deepEqual(calls,[false,true]);
+  assert.ok(button('将全文译文加入原文'));
+  (plugin as any).writeArticleTranslation = async()=>{throw new Error('原文已修改');};
+  await button('将全文译文加入原文').onclick!(event);
+  assert.match(document.body.textContent!, /原文已修改/);
+  assert.equal(button('将全文译文加入原文').disabled,false);
 });

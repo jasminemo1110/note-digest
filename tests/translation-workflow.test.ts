@@ -88,3 +88,45 @@ test('a previous overview is only read from the matching cache, without extra re
   assert.equal(await cachedArticleOverview(planArticleSummary(path,source+' edit'),cache),undefined);
   assert.equal(calls,3);
 });
+
+test('only explicit bulk actions commit a single checked change and a stale source prevents writing',async()=>{
+  const {plugin,doc,output} = workflow();
+  await plugin.translateCurrentArticle();
+  const state = output.at(-1)!.state;
+  assert.equal(doc.writes,0);
+  const result = await plugin.writeArticleTranslation(state,false);
+  assert.equal(doc.writes,1);
+  assert.equal(doc.source,result.state.article.source);
+  assert.equal(result.changed,4);
+  await assert.rejects(plugin.writeArticleTranslation(state,false),/修改/);
+  await plugin.writeArticleTranslation(result.state,true);
+  assert.equal(doc.source,source);
+  assert.equal(doc.writes,2);
+  const update = plugin.storage.update;
+  plugin.storage.update = async (...args:any[]) => {
+    doc.source += ' Manual changes';
+    await update(...args);
+  };
+  await assert.rejects(plugin.writeArticleTranslation(state,false),/已变化/);
+  assert.equal(doc.source,source+' Manual changes');
+  assert.equal(doc.writes,2);
+});
+
+test('a new operation while verifying a batch write invalidates the previous click', async()=>{
+  const {plugin,doc,output} = workflow();
+  await plugin.translateCurrentArticle();
+  plugin.storage.read = async()=>{plugin.generation++; return doc.source;};
+  await assert.rejects(plugin.writeArticleTranslation(output.at(-1)!.state,false),/操作已变化/);
+  assert.equal(doc.writes,0);
+});
+
+test('a damaged translation marker prevents any request containing generated or edited notes',async()=>{
+  const {plugin,doc,requests,output}=workflow();
+  await plugin.translateCurrentArticle();
+  await plugin.writeArticleTranslation(output.at(-1)!.state,false);
+  requests.length=0;
+  doc.source=doc.source.replace('|paragraph]- 译文','|paragraph]- 私人批注');
+  await plugin.translateCurrentArticle();
+  assert.equal(requests.length,0);
+  assert.match(output.at(-1)!.status!, /标记不完整/);
+});

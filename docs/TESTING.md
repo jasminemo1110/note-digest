@@ -4,6 +4,12 @@
 
 运行 npm test 和 npm run build。测试须覆盖原文变更、重复匹配、过长/畸形 AI 响应、Markdown 转义和插入。
 
+## 0.3.68 前三阶段验证
+
+2026-12-30，`npm test` 通过 261 项测试，`npm run build` 通过类型检查和构建。模拟请求覆盖分批、迟到响应、重试和缓存复用，内存笔记覆盖写入与撤销。已在 English Learning Vault 核对安装三件套、重载后运行版本和启用状态、命令及侧栏入口。安装前后 `data.json` 校验值相同。未用真实文章请求 DeepSeek 或写入笔记。
+
+实际阅读时可依次检查一篇英文 Markdown 文章的「翻译全文」、停止和继续、逐段对照、加入原文、单段与全篇开合、撤销。可再选两段点「翻译」，确认只显示所选范围。真实翻译质量、等待时间和不同 Obsidian 主题下的折叠显示仍待核实。
+
 ## 真实 Obsidian（发布前必做）
 
 使用 examples/test-vault 的副本作为仓库，复制构建三件套到 .obsidian/plugins/note-digest，启用插件。
