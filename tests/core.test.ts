@@ -100,7 +100,7 @@ test('inline insertion escapes AI markup and repeat insertion refuses changed so
 });
 test('below insertion retains rest of line and following paragraph', () => {
   const source = 'A compelling argument.\n\nNext paragraph.';
-  assert.equal(insertTranslation(source, snapshot('a.md', source, 'compelling'), '有说服力', 'below'), 'A compelling argument.\n\n有说服力\n\nNext paragraph.');
+  assert.equal(insertTranslation(source, snapshot('a.md', source, 'compelling'), '有说服力', 'below'), 'A compelling argument.\n\n> [!note-digest-translation|selection]- 译文\n> 有说服力\n\n\n\nNext paragraph.');
 });
 test('both insertion modes preserve a single italic span and clipping line breaks', async () => {
   const {translationInsertion, rebaseSelectionAfterInsertion} = await import('../src/core');
@@ -114,7 +114,7 @@ test('both insertion modes preserve a single italic span and clipping line break
       const inline = translationInsertion(source, selected, '源自', 'inline');
       const below = translationInsertion(source, selected, '源自', 'below');
       assert.equal(inline.after, before + paragraph.replace('derived', 'derived（源自）') + after);
-      assert.equal(below.after, before + paragraph + newline + newline + '源自' + after);
+      assert.equal(below.after, before + paragraph + ['', '', '> [!note-digest-translation|selection]- 译文', '> 源自', '', ''].join(newline) + after);
       for (const [mode, receipt] of [['inline', inline], ['below', below]] as const) {
         const rebased = rebaseSelectionAfterInsertion(selected, receipt)!;
         assert.equal(rebased.text, selected.text);
@@ -247,4 +247,14 @@ test('insertion receipts do not pretend a multi-paragraph selection remains cont
   const source='First paragraph.\n\nSecond paragraph.';const selected=snapshot('a.md',source,source);
   const part=snapshot('a.md',source,'First paragraph.');const receipt=translationInsertion(source,part,'第一段','below');
   assert.equal(rebaseSelectionAfterInsertion(selected,receipt),null);
+});
+
+test('short translation callouts keep user paragraphs and are excluded from the next translation', async () => {
+  const {readingProjection} = await import('../src/anchors');
+  const source = 'Read this sentence.\n\n我的手写笔记。';
+  const result = insertTranslation(source, snapshot('a.md', source, 'Read this'), '读这句。\n<script> [[link]]', 'below');
+  assert.match(result, /\|selection\]- 译文\n> 读这句。\n> &lt;script&gt;/);
+  assert.equal(readingProjection(result, 0, result.length).text, source);
+  const legacy = 'Read this sentence.\n\n读这句。';
+  assert.throws(() => insertTranslation(legacy, snapshot('a.md', legacy, 'Read this'), '读这句。', 'below'), /已包含/);
 });

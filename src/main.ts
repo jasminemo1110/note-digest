@@ -17,6 +17,7 @@ import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
 import { requestCodexCalloutTitle } from './codex-callout-title';
 import { ResultCache } from './result-cache';
+import { TranslationFolds } from './translation-folds';
 import { changeSectionTranslation } from './section-translation';
 import { WORD_NOTE_FOLDER } from './word-vocabulary';
 import { isPdfTextRange, locatePdfRange, parsePdfSourceLink, pdfSelection, waitForPdfTextLayer } from './pdf-selection';
@@ -34,6 +35,7 @@ export default class NoteDigestPlugin extends Plugin {
   resultCache!: ResultCache;
   get secretName(): string { return this.collection.secretName; }
   private generation = 0;
+  private readonly translationFolds = new TranslationFolds();
   private stopped = false;
   private quoteBusy = false;
   private summaryJob?: { generation: number; path: string; selection?: DigestSelection; batchIndex?: number; cancelled: boolean };
@@ -63,6 +65,17 @@ export default class NoteDigestPlugin extends Plugin {
     this.addCommand({ id: 'open-learning-panel', name: '打开学习侧栏', callback: () => { void this.openPanel(); } });
     this.addCommand({ id: 'digest-selection', name: 'Digest 选中内容', callback: () => { void this.capture(); } });
     this.addCommand({ id: 'summarize-article', name: 'Digest 全文', callback: () => { void this.summarizeCurrentArticle(); } });
+    for (const expanded of [true, false]) {
+      this.addCommand({
+        id: expanded ? 'expand-translations' : 'collapse-translations',
+        name: expanded ? '展开本文所有译文' : '收起本文所有译文',
+        checkCallback: checking => {
+          if (this.app.workspace.getActiveFile()?.extension !== 'md') return false;
+          if (!checking) this.setTranslationFolds(expanded);
+          return true;
+        },
+      });
+    }
     this.addCommand({ id:'translate-pdf-page', name:'翻译 PDF 本页', checkCallback:checking => {
       if (!this.activePdfView()) return false;
       if (!checking) void this.translateCurrentPdfPage();
@@ -87,10 +100,12 @@ export default class NoteDigestPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return;
       this.watchClaudianPanes();
+      this.syncTranslationFolds();
       this.refreshHighlights();
     });
     this.registerEvent(this.app.workspace.on('layout-change', () => {
       this.watchClaudianPanes();
+      this.syncTranslationFolds();
       this.syncPdfHighlights();
     }));
     this.registerDomEvent(document, 'keyup', event => {
@@ -181,6 +196,7 @@ export default class NoteDigestPlugin extends Plugin {
       if (leaf?.view instanceof MarkdownView && leaf.view !== this.calloutSource?.view) this.calloutSource = undefined;
     }));
     this.registerEvent(this.app.workspace.on('file-open', file => {
+      this.syncTranslationFolds();
       this.syncPdfHighlights();
       const pdf = (file ?? this.app.workspace.getActiveFile())?.extension.toLowerCase() === 'pdf';
       for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (view instanceof DigestView) view.updatePdfPageAction(pdf);
@@ -194,11 +210,30 @@ export default class NoteDigestPlugin extends Plugin {
     this.stopPdfPageTranslation();
     for (const {overlay} of this.pdfHighlights.values()) overlay.dispose();
     this.pdfHighlights.clear();
+    this.translationFolds.destroy();
     this.calloutTitleRequest?.abort();
     for (const cleanup of this.claudianPanes.values()) cleanup();
     this.claudianPanes.clear();
     this.calloutSource = undefined;
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) if (leaf.view instanceof MarkdownView) clearHighlights(leaf.view.contentEl);
+  }
+  private syncTranslationFolds(): void {
+    const roots: HTMLElement[] = [];
+    for (const {view} of this.app.workspace.getLeavesOfType('markdown')) {
+      if (!(view instanceof MarkdownView) || !view.file) continue;
+      roots.push(view.contentEl);
+      this.translationFolds.refresh(view.contentEl, view.file.path);
+    }
+    this.translationFolds.prune(roots);
+  }
+  setTranslationFolds(expanded: boolean): void {
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== 'md') return;
+    for (const {view} of this.app.workspace.getLeavesOfType('markdown')) {
+      if (view instanceof MarkdownView && view.file === file) {
+        this.translationFolds.setAll(view.contentEl, file.path, expanded);
+      }
+    }
   }
   refreshHighlights(path?: string): void {
     this.syncPdfHighlights(file => !path || file.path === path);

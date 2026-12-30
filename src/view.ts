@@ -120,12 +120,18 @@ export class DigestView extends ItemView {
     }
     const page = actions.createEl('button', {text:'翻译本页', cls:'note-digest-translate-pdf-page', attr:{'aria-pressed':String(mode === 'pdf-page')}});
     page.onclick = () => { void this.plugin.translateCurrentPdfPage(); };
+    const folds = el.createDiv({cls:'note-digest-fold-actions'});
+    folds.dataset.noteDigestMarkdownAction = 'true';
+    for (const expanded of [true, false]) {
+      const button = folds.createEl('button', {text:expanded ? '展开本文译文' : '收起本文译文'});
+      button.onclick = () => this.plugin.setTranslationFolds(expanded);
+    }
     this.updatePdfPageAction(this.app.workspace.getActiveFile()?.extension?.toLowerCase() === 'pdf');
   }
   updatePdfPageAction(active: boolean): void {
     const button = this.contentEl.querySelector<HTMLButtonElement>('.note-digest-translate-pdf-page');
     if (button) button.hidden = !active;
-    for (const action of this.contentEl.querySelectorAll<HTMLButtonElement>('[data-note-digest-markdown-action]')) action.hidden = active;
+    for (const action of this.contentEl.querySelectorAll<HTMLElement>('[data-note-digest-markdown-action]')) action.hidden = active;
   }
   private renderResultNavigation(actions: HTMLElement): void {
     if (!this.previousResults.length && !this.nextResults.length) return;

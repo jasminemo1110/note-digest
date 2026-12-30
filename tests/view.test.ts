@@ -777,3 +777,14 @@ test('an explanation updates a matched card only when the update control is clic
   assert.deepEqual(calls.at(-1),['update',selected,'old-card',explained]);
   assert.equal(document.querySelector('.note-digest-save [role="status"]')?.textContent,'已更新单词卡');
 });
+
+test('fold actions control the current Markdown article and hide for PDFs', () => {
+  const {view,document,calls,plugin} = setup();
+  (plugin as any).setTranslationFolds = (expanded:boolean) => calls.push(expanded);
+  view.render();
+  const actions = document.querySelector<HTMLElement>('.note-digest-fold-actions')!;
+  for (const button of actions.querySelectorAll('button')) button.click();
+  assert.deepEqual(calls, [true,false]);
+  view.updatePdfPageAction(true);
+  assert.equal(actions.hidden,true);
+});

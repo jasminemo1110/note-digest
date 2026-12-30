@@ -22,6 +22,7 @@ test('each translation follows its own English paragraph and one undo keeps chan
     assert.ok(savedSectionTranslation(first, sectionAt(first, 0)));
     const blocks = sectionTranslationRanges(first.source);
     assert.equal(blocks.length, 3);
+    assert.ok(blocks.every(block => block.content.startsWith('> [!note-digest-translation|paragraph]- 译文')));
     assert.match(blocks[1].content, /第一段 &lt;tag&gt;。/);
     assert.match(blocks[2].content, /第二段。/);
     assert.ok(first.source.indexOf('First paragraph.') < blocks[1].start);
@@ -78,4 +79,14 @@ test('blank lines inside fenced code and loose lists do not become insertion poi
   assert.equal(sectionTranslationRanges(result.source).length, 4);
   assert.ok(result.source.includes('```txt\ncode first\n\ncode last\n```'));
   assert.ok(result.source.includes('- Item one\n\n- Item two'));
+});
+
+test('previous non-foldable paragraph translations are still recognized and undoable', async () => {
+  const source = 'A single paragraph.';
+  const content = '> [!note-digest-translation|paragraph] 译文\n> 只有一段。';
+  const digest = await digestText(JSON.stringify([source, [content]]));
+  const marked = source + `\n\n<!-- note-digest:section-translation:${source.length}:1/1:${digest} -->\n\n${content}\n\n<!-- note-digest:section-translation-end -->\n\n`;
+  const article = planArticleSummary(path, marked);
+  assert.equal(sectionSource(article, article.parts[0]).text, source);
+  assert.equal((await changeSectionTranslation(article, article.parts[0], [], true)).source, source);
 });

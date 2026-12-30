@@ -27,7 +27,7 @@ export function savedSectionTranslation(article: ArticleSummary, part: ArticlePa
 function paragraphCallout(translation: string, newline: string): string {
   const lines = escapeMarkdown(translation.trim()).replace(/[%$^:]/g, char => `&#${char.charCodeAt(0)};`)
     .split(/\r\n|\r|\n/).map(line => '> ' + line);
-  return [`> [!${SECTION_TRANSLATION_CALLOUT}|paragraph] 译文`, ...lines].join(newline);
+  return [`> [!${SECTION_TRANSLATION_CALLOUT}|paragraph]- 译文`, ...lines].join(newline);
 }
 
 /** Builds one edit against a known snapshot. The caller verifies that snapshot atomically before writing. */

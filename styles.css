@@ -30,8 +30,27 @@
 .note-digest-toolbar button[aria-pressed="true"] { color: var(--text-on-accent); background: var(--interactive-accent); }
 .note-digest-toolbar button[hidden] { display: none; }
 .callout[data-callout="note-digest-summary"] { --callout-icon: lucide-align-left; }
-.callout[data-callout="note-digest-translation"] { --callout-icon: lucide-languages; }
-.callout[data-callout="note-digest-translation"][data-callout-metadata="paragraph"] > .callout-title { display: none; }
+.note-digest-fold-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 0 12px; }
+.note-digest-fold-actions button {
+  padding: 0; height: auto; background: transparent; box-shadow: none; color: var(--text-muted); font-size: var(--font-ui-small);
+}
+.note-digest-fold-actions button:hover { color: var(--text-accent); }
+.callout[data-callout="note-digest-translation"] {
+  --callout-icon: lucide-languages; margin-block: 0.35em; padding: 0.35em 0.7em;
+  border: 0; border-inline-start: 2px solid var(--background-modifier-border); background-color: var(--background-secondary);
+}
+.callout[data-callout="note-digest-translation"].is-collapsed {
+  background: transparent; padding: 0; border-color: transparent;
+}
+.callout[data-callout="note-digest-translation"] > .callout-title {
+  gap: 0.35em; color: var(--text-muted); font-size: var(--font-smallest); font-weight: normal; line-height: 1.5;
+}
+.callout[data-callout="note-digest-translation"] > .callout-title > .callout-icon { display: none; }
+.callout[data-callout="note-digest-translation"] > .callout-content > p { margin-block: 0.3em; }
+.callout[data-callout="note-digest-translation"].note-digest-legacy-fold > .callout-title { cursor: pointer; }
+.note-digest-legacy-fold > .callout-title::before { content: '▸'; }
+.note-digest-legacy-fold > .callout-title[aria-expanded="true"]::before { content: '▾'; }
+.note-digest-legacy-fold.is-collapsed > .callout-content { display: none; }
 .note-digest-batch-choice { height: auto; max-width: 100%; margin-block: 4px; white-space: normal; text-align: left; }
 .note-digest-original { white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-digest-paragraph { margin-bottom: 20px; }

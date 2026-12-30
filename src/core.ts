@@ -1,6 +1,5 @@
-import { articleBody, articleStart } from './anchors';
+import { articleBody, articleStart, SECTION_TRANSLATION_CALLOUT } from './anchors';
 import { insertionTarget, markdownBody, markdownStructure, mapReadingRange, tableCellSourceRange, type RenderedSection, type TableCellPosition } from './markdown-source';
-import { fromMarkdown } from 'mdast-util-from-markdown';
 export type SourceLanguage = 'en' | 'ja';
 export type Action = 'translate' | 'explain' | 'summarize';
 export interface SelectionSnapshot {
@@ -337,7 +336,7 @@ export function translationInsertion(current: string, selection: SelectionSnapsh
   if (!translation.trim() || translation.length > 24000) throw new Error('译文为空或过长。');
   const target = insertionTarget(current, selection, mode);
   if (!target) throw new Error('此选区含复杂 Markdown 或跨越了格式边界，无法安全插入。');
-  const {offset, tree, index} = target;
+  const {offset, tree} = target;
   const newline = /\r\n|\n/.exec(current.slice(offset))?.[0] ?? /\r\n|\n/.exec(current)?.[0] ?? '\n';
   const plain = translation.trim().replace(/\r\n|\r|\n/g, newline);
   const safe = escapeMarkdown(plain).replace(/[%$^:]/g, char => '&#' + char.charCodeAt(0) + ';');
@@ -352,14 +351,9 @@ export function translationInsertion(current: string, selection: SelectionSnapsh
     const prefix = newline + newline + safe;
     const following = current[offset + prefix.length];
     if (current.startsWith(prefix, offset) && (!following || /[\r\n]/.test(following))) throw new Error('原文下方已包含这段译文。');
-    const tail = current.slice(offset);
-    const needsBoundary = /^\r?\n(?=[^\r\n]*\S)/.test(tail) && !/^\r?\n[ \t]*\r?\n/.test(tail);
-    insertion = prefix + (needsBoundary ? newline : '');
-    const translated = fromMarkdown(safe).children;
-    if (!translated.every(node => node.type === 'paragraph' && node.children.every(child => child.type === 'text' || child.type === 'break'))) {
-      throw new Error('译文无法作为普通段落插入。');
-    }
-    tree.children.splice(index + 1, 0, ...translated);
+    const lines = safe.split(newline).map(line => '> ' + line);
+    insertion = ['', '', `> [!${SECTION_TRANSLATION_CALLOUT}|selection]- 译文`, ...lines, '', ''].join(newline);
+    if (current.startsWith(insertion, offset)) throw new Error('原文下方已包含这段译文。');
   }
   const after = current.slice(0, offset) + insertion + current.slice(offset);
   if (markdownStructure(markdownBody(after)) !== markdownStructure(tree)) throw new Error('插入会改变原文的 Markdown 结构。');

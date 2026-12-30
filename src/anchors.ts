@@ -7,7 +7,7 @@ export const SUMMARY_START = '<!-- note-digest:summary -->';
 export const SUMMARY_END = '<!-- note-digest:summary-end -->';
 const summaryBlock = /^([ \t\r\n]*)<!-- note-digest:summary -->[ \t]*\r?\n\r?\n> \[!note-digest-summary\]\+ [^\r\n]+\r?\n(?:>[^\r\n]*\r?\n)+\r?\n<!-- note-digest:summary-end -->[ \t]*(?:\r?\n|$)/;
 export const SECTION_TRANSLATION_CALLOUT = 'note-digest-translation';
-const sectionTranslationBlock = /(?<nl>\r?\n)\k<nl><!-- note-digest:section-translation:(?<length>\d{1,8})(?::(?<paragraph>\d{1,8})\/(?<total>\d{1,8}))?:(?<digest>[0-9a-f]{64}) -->\k<nl>\k<nl>(?<content>> \[!note-digest-translation(?:\|paragraph)?\] (?:本节译文|译文)(?:\k<nl>>[^\r\n]*)*)\k<nl>\k<nl><!-- note-digest:section-translation-end -->\k<nl>\k<nl>/g;
+const sectionTranslationBlock = /(?<nl>\r?\n)\k<nl><!-- note-digest:section-translation:(?<length>\d{1,8})(?::(?<paragraph>\d{1,8})\/(?<total>\d{1,8}))?:(?<digest>[0-9a-f]{64}) -->\k<nl>\k<nl>(?<content>> \[!note-digest-translation(?:\|paragraph)?\]-? (?:本节译文|译文)(?:\k<nl>>[^\r\n]*)*)\k<nl>\k<nl><!-- note-digest:section-translation-end -->\k<nl>\k<nl>/g;
 
 export function sectionTranslationRanges(source: string) {
   return [...source.matchAll(sectionTranslationBlock)].map(match => {
@@ -17,9 +17,18 @@ export function sectionTranslationRanges(source: string) {
   });
 }
 
+// Short selections have no section digest and must never be removed by a section undo.
+const selectionTranslationBlock = /(?<nl>\r?\n)\k<nl>> \[!note-digest-translation\|selection\]- 译文(?:\k<nl>> [^\r\n]*)+\k<nl>\k<nl>/g;
+function translationRanges(source: string) {
+  const short = [...source.matchAll(selectionTranslationBlock)].map(match => ({
+    start: match.index, end: match.index + match[0].length,
+  }));
+  return [...short, ...sectionTranslationRanges(source)].sort((a, b) => a.start - b.start);
+}
+
 /** Omit saved translations for AI and section planning, with offsets back to the real note. */
 export function readingProjection(source: string, start: number, end: number, body = source) {
-  const omitted = sectionTranslationRanges(source).filter(range => range.end > start && range.start < end)
+  const omitted = translationRanges(source).filter(range => range.end > start && range.start < end)
     .map(range => ({start: Math.max(start, range.start), end: Math.min(end, range.end)}));
   let cursor = start;
   const pieces: string[] = [];
@@ -63,7 +72,7 @@ export function articleStart(source: string): number {
 
 export function articleBody(source: string): string {
   let body = beforeLearningSection(source);
-  for (const {start, end} of [...savedSummaryRanges(source), ...sectionTranslationRanges(source)]) {
+  for (const {start, end} of [...savedSummaryRanges(source), ...translationRanges(source)]) {
     if (start < body.length) body = body.slice(0, start) + body.slice(start, end).replace(/[^\r\n]/g, ' ') + body.slice(end);
   }
   return body.trimEnd();

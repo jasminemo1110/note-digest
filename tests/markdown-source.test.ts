@@ -34,7 +34,7 @@ test('the clicked occurrence of repeated text is mapped using the rendered offse
   assert.equal(insertTranslation(source, selection, '词', 'inline'), '**word** next to word（词）.');
   const bold = select(source, 'word next to word.', 'word');
   assert.equal(insertTranslation(source, bold, '词', 'inline'), '**word（词）** next to word.');
-  assert.equal(insertTranslation(source, bold, '词', 'below'), source + '\n\n词');
+  assert.equal(insertTranslation(source, bold, '词', 'below'), source + '\n\n> [!note-digest-translation|selection]- 译文\n> 词\n\n');
   assert.equal(select('Same.\n\nSame.', 'Same.', 'Same', 0, 2).readOnly, true);
 });
 
@@ -46,7 +46,7 @@ test('standard links keep the complete label and URL unchanged', () => {
   const outside = select(source, paragraph, 'today');
   assert.equal(insertTranslation(source, whole, '示例', 'inline'), source.replace(' today', '（示例） today'));
   assert.throws(() => insertTranslation(source, partial, '示例', 'inline'), /复杂/);
-  assert.equal(insertTranslation(source, partial, '示例', 'below'), source + '\n\n示例');
+  assert.equal(insertTranslation(source, partial, '示例', 'below'), source + '\n\n> [!note-digest-translation|selection]- 译文\n> 示例\n\n');
   assert.equal(insertTranslation(source, outside, '今天', 'inline'), source.replace('today', 'today（今天）'));
   const target = source.indexOf('site.org');
   for (const mode of ['inline', 'below'] as const) {
@@ -62,7 +62,7 @@ test('both insertion points handle a wrapped paragraph with LF and CRLF and a fo
     const inline = translationInsertion(source, selected, '跨行文字', 'inline');
     assert.equal(inline.after, source.replace('continues', 'continues（跨行文字）'));
     assert.equal(rebaseSelectionAfterInsertion(selected, inline)?.text, 'line continues');
-    assert.equal(insertTranslation(source, selected, '跨行文字', 'below'), body + newline.repeat(2) + '跨行文字' + newline.repeat(2) + '# Next');
+    assert.equal(insertTranslation(source, selected, '跨行文字', 'below'), body + ['', '', '> [!note-digest-translation|selection]- 译文', '> 跨行文字', '', '', '# Next'].join(newline));
     assert.throws(() => insertTranslation(source + ' Changed', selected, '译文', 'inline'), /原文已修改/);
   }
 });
