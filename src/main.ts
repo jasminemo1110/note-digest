@@ -17,6 +17,8 @@ import { appendClaudianDraft, getClaudian } from './claudian-draft';
 import { resolveCalloutTitle, type CalloutTitleInput } from './claudian-title';
 import { requestCodexCalloutTitle } from './codex-callout-title';
 import { cachedArticleProfile, prepareArticleProfile } from './article-profile';
+import { articleMaterialMarkdown, MATERIAL_LABELS, type ArticlePane } from './article-material';
+import { createMarkdownNote, siblingMarkdownPath } from './markdown-export';
 import { articleForReading, rememberArticleInline, restoreOverview } from './article-scope';
 import { reviewArticleScope } from './article-scope-dialog';
 import { ResultCache } from './result-cache';
@@ -1084,7 +1086,27 @@ export default class NoteDigestPlugin extends Plugin {
       return false;
     }
   }
-  async saveOverview(article: ArticleSummary): Promise<{article: ArticleSummary; receipt?: InsertionReceipt}> {
+  async exportArticleMaterial(article: ArticleSummary, pane: ArticlePane): Promise<void> {
+    const {path} = article;
+    if (this.exporting.has(path)) { new Notice('正在导出这篇笔记的内容。'); return; }
+    this.exporting.add(path);
+    const generation = this.generation;
+    try {
+      const label = MATERIAL_LABELS[pane];
+      const markdown = `# ${label}\n\n${articleMaterialMarkdown(article,pane)}\n`;
+      const saved = await createMarkdownNote(this.app.vault, siblingMarkdownPath(path,label), markdown, async () => {
+        await this.checkArticleSource(article);
+        if (this.stopped || generation !== this.generation || this.app.workspace.getActiveFile()?.path !== path) {
+          throw new Error('已切换文章或操作，未导出资料。');
+        }
+      });
+      new Notice(`${label}已保存到「${saved}」。`);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : '导出资料失败，原文未改动。');
+    } finally { this.exporting.delete(path); }
+  }
+
+  async saveOverview(article: ArticleSummary, pane?: ArticlePane): Promise<{article: ArticleSummary; receipt?: InsertionReceipt}> {
     const generation=this.generation;
     const path=article.path;
     const verify=()=>{
@@ -1106,7 +1128,7 @@ export default class NoteDigestPlugin extends Plugin {
     await this.storage.update(path, current => {
       verify();
       if (current !== source) throw new Error('写入前原文再次变化，请重试。');
-      receipt = overviewInsertion(current, article);
+      receipt = overviewInsertion(current, article, pane);
       return receipt?.after ?? current;
     });
     if (receipt) this.translationLibrary.rebaseOverview(receipt);

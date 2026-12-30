@@ -1049,7 +1049,7 @@ test('Digest shows only the summary, cached notes open on terms and local switch
   view.renderArticleSummary(article.path,article);
   assert.equal(active(),'摘要');
   assert.match(document.body.textContent!,/文章总览.*分节摘要.*自由的限制/);
-  assert.ok(button('添加到文首') && button('翻译本节') && button('重新生成'));
+  assert.ok(button('仅添加概览') && button('翻译本节') && button('重新生成'));
   assert.ok(button('术语表 (1)') && button('其他资料'));
   assert.equal(document.querySelector('.note-digest-profile'),null);
   button('文章资料').click();
@@ -1059,15 +1059,15 @@ test('Digest shows only the summary, cached notes open on terms and local switch
   assert.equal(active(),'术语表 (1)');
   assert.equal(view.contentEl.scrollTop,0);
   assert.match(document.querySelector('.note-digest-profile-list')!.textContent!,/agency · 能动性行动能力原文 · 第 2 节/);
-  assert.doesNotMatch(document.body.textContent!,/文章总览|分节摘要|自由的限制|提出问题|Alice|文风|添加到文首|翻译本节|重新生成/);
+  assert.doesNotMatch(document.body.textContent!,/文章总览|分节摘要|自由的限制|提出问题|Alice|文风|仅添加概览|翻译本节|重新生成/);
   button('其他资料').click();
   assert.equal(active(),'其他资料');
   assert.match(document.body.textContent!,/提出问题.*Alice<img src=x>.*<script>example<\/script>/);
-  assert.doesNotMatch(document.body.textContent!,/文章总览|分节摘要|添加到文首|agency|翻译本节|重新生成/);
+  assert.doesNotMatch(document.body.textContent!,/文章总览|分节摘要|仅添加概览|agency|翻译本节|重新生成/);
   assert.equal(document.querySelector('script,img'),null);
   button('摘要').click();
   assert.equal(active(),'摘要');
-  assert.match(document.body.textContent!,/文章总览.*添加到文首/);
+  assert.match(document.body.textContent!,/文章总览.*仅添加概览/);
   button('术语表 (1)').click();
   assert.equal(active(),'术语表 (1)');
   assert.deepEqual(calls,[['profile']]);
@@ -1085,13 +1085,14 @@ test('missing terms and partial notes have clear empty states and keep the summa
   assert.equal(active(),'术语表 (0)');
   assert.match(document.body.textContent!,/已略过.*没有可与原文核对的术语/);
   assert.equal(document.querySelector('.note-digest-profile-entry'),null);
-  assert.ok(!button('添加到文首'));
+  assert.ok(!button('仅添加概览') && !button('加入原文') && !button('导出术语表'));
   button('其他资料').click();
+  assert.ok(!button('加入原文') && !button('导出其他资料'));
   assert.equal(document.querySelector('.note-digest-profile h5, .note-digest-profile ol'),null);
   assert.match(document.body.textContent!,/没有可展示的其他资料/);
   button('摘要').click();
   assert.match(document.body.textContent!,/文章总览/);
-  assert.ok(button('添加到文首'));
+  assert.ok(button('仅添加概览'));
   assert.deepEqual(calls,[]);
 });
 
@@ -1123,23 +1124,23 @@ test('jump to the note header appears only after a confirmed insert or an alread
     };
     view.renderArticleSummary(article.path,article);
     assert.ok(!button('查看文首'));
-    await button('添加到文首').onclick!(event);
+    await button('仅添加概览').onclick!(event);
     if (result==='failed') {
       assert.ok(!button('查看文首'));
       assert.deepEqual(calls,[]);
       continue;
     }
-    assert.ok(!button('添加到文首') && button('查看文首'));
+    assert.ok(!button('仅添加概览') && button('查看文首'));
     assert.deepEqual(calls,[]);
     button('查看文首').click();
     assert.deepEqual(calls,[['locate',saved,savedOverviewRange(saved)]]);
     view.renderArticleSummary(article.path,saved);
-    assert.ok(button('查看文首') && !button('添加到文首'));
+    assert.ok(button('查看文首') && !button('仅添加概览'));
     button('术语表 (1)').click();
     button('摘要').click();
-    assert.ok(button('查看文首') && !button('添加到文首'));
+    assert.ok(button('查看文首') && !button('仅添加概览'));
     view.renderArticleSummary(article.path,{...saved,overview:'不同的摘要'});
-    assert.ok(button('添加到文首') && !button('查看文首'));
+    assert.ok(button('仅添加概览') && !button('查看文首'));
   }
 });
 
@@ -1220,4 +1221,54 @@ test('a late Digest completion stays behind the study tab and new commands selec
   assert.equal(button('文章阅读').getAttribute('aria-pressed'),'true');
   assert.ok(!document.querySelector('.note-digest-profile-tabs')!.closest('[hidden]'));
   assert.deepEqual(calls,[]);
+});
+
+test('profile actions apply to just the displayed page, stay on that tab and locate the saved block',async()=>{
+  const {view,document,calls,plugin,article,button,active}=profileFixture();
+  const event=new (domEvent(document))('click') as any;
+  let current=article;
+  Object.assign(plugin,{
+    exportArticleMaterial:async (item:typeof article,pane:import('../src/article-material').ArticlePane)=>{
+      assert.equal(item,current);
+      calls.push(['export',pane]);
+    },
+    saveOverview:async (item:typeof article,pane:import('../src/article-material').ArticlePane)=>{
+      assert.equal(item,current);
+      calls.push(['insert',pane]);
+      const receipt=overviewInsertion(item.source,item,pane)!;
+      current=rebaseAfterOverview(item,receipt) as typeof article;
+      return {article:current,receipt};
+    },
+  });
+  view.renderArticleSummary(article.path,article);
+  for (const [pane,label,tab] of [['terms','术语表','术语表 (1)'],['other','其他资料','其他资料'],['summary','摘要','摘要']] as const) {
+    button(tab).click();
+    assert.equal(calls.length,0);
+    const before=current;
+    await button('导出'+label).onclick!(event);
+    assert.equal(before,current);
+    await button('加入原文').onclick!(event);
+    assert.equal(active(),tab);
+    assert.ok(button('导出'+label) && !button('加入原文'));
+    button('查看已存'+label).click();
+    assert.deepEqual(calls,[['export',pane],['insert',pane],['locate',current,savedOverviewRange(current,pane)]]);
+    calls.length=0;
+  }
+  assert.ok(!button('仅添加概览'));
+  button('术语表 (1)').click();
+  assert.ok(!button('加入原文') && button('查看已存术语表'));
+  button('原文 · 第 2 节').click();
+  assert.deepEqual(calls,[['locate',current,current.parts[1]]]);
+});
+
+test('a failed material write leaves its original pane with enabled controls and never claims success',async()=>{
+  const {view,document,plugin,article,button,active}=profileFixture();
+  plugin.saveOverview=async()=>{throw new Error('原文已经变化');};
+  view.renderArticleSummary(article.path,article,'',false,undefined,true);
+  await button('加入原文').onclick!(new (domEvent(document))('click') as any);
+  assert.equal(active(),'术语表 (1)');
+  assert.match(document.body.textContent!,/原文已经变化/);
+  assert.ok(!button('加入原文').disabled && !button('查看已存术语表'));
+  button('其他资料').click();
+  assert.equal(active(),'其他资料');
 });

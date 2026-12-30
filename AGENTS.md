@@ -24,6 +24,8 @@
 - src/pdf-selection.ts：从 Obsidian PDF 查看器读取同页选区，保留页码与规范化文字偏移。
 - src/pdf-page.ts：识别查看器的当前页，并按同页文字的排列复原段落。
 - src/pdf-highlights.ts：按已渲染的 PDF 文字层恢复收藏高亮，并显示短暂的跳转提示。
+- src/article-material.ts：只从已核对的全文资料生成当前页的 Markdown。写入文首沿用完整摘要标记和位置核对，内容逐行引用，避免进入下一次文章请求。
+- src/markdown-export.ts：资料和纯译文共用同目录新建逻辑。每次尝试前核对来源，遇重名递增序号，不覆盖已有笔记。
 - src/article-summary.ts：全文摘要的本地分节与原文偏移。
 - src/article-profile.ts：主动通读和分组综合、资料校验及本机读取。区分仅查缓存与允许发起请求的入口，校验术语、人物所在节和摘要编号。
 - src/article-scope.ts 和 src/article-scope-dialog.ts：全文正文范围、批注核对、用户选择的本地复用与摘要重新定位。

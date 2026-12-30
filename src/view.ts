@@ -1,5 +1,6 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import type NoteDigestPlugin from './main';
+import { hasArticleMaterial, MATERIAL_LABELS, type ArticlePane } from './article-material';
 import { articleFileSource, articleFinished, articlePartIsLocated, MAX_SECTIONS, planArticleSummary, planSelectedSummary, savedOverviewRange, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
 import { COLLECTION_LABELS, learningCardTitle, type Kind, type SaveTarget, type SaveUndo } from './collection';
 import { shortContext, sidebarSelection } from './reading-actions';
@@ -26,7 +27,6 @@ type ResultPage = {
   restore: () => void;
 };
 type ResultHistoryEntry = {page: ResultPage; scroll: number};
-type ArticlePane = 'summary' | 'terms' | 'other';
 interface ArticleDisplay {
   pane?: ArticlePane;
   status?: string;
@@ -741,6 +741,7 @@ export class DigestView extends ItemView {
     this.renderToolbar(el, selection ? 'summarize' : pane === 'summary' ? 'full' : 'profile');
     const title = path ? path.split('/').at(-1)!.replace(/\.md$/, '') : '侧栏选区';
     el.createEl('h3', {text:title, cls:'note-digest-original'});
+    let savedPage = false;
     if (profile && article) {
       if (!el.hidden) this.contentEl.scrollTop = 0;
       const tabs = el.createDiv({cls:'note-digest-profile-tabs', attr:{role:'group','aria-label':'通读结果'}});
@@ -753,6 +754,7 @@ export class DigestView extends ItemView {
           el.querySelector<HTMLButtonElement>('.note-digest-profile-tabs [aria-pressed="true"]')?.focus({preventScroll:true});
         };
       }
+      if (hasArticleMaterial(article,pane)) savedPage = this.renderHeaderActions(el,article,pane);
       if (profile.partial && pane !== 'summary') {
         el.createEl('p', {cls:'note-digest-muted', text:'未提供或无法核对的补充资料已略过。'});
       }
@@ -790,7 +792,7 @@ export class DigestView extends ItemView {
       const overview = el.createEl('p', {text:article.overview, cls:'note-digest-result'});
       this.claudianContexts.set(overview, batch ? {title:`${title} · 第 ${batch.index + 1} 篇`} :
         selection ? {title, source:selection.text} : {title});
-      if (path) this.renderOverviewSave(el, article);
+      if (path && !savedPage) this.renderHeaderActions(el,article);
       if (article.parts.length === 1) this.renderSectionActions(el, article, 0);
     }
     if (article?.sections.length && article.parts.length > 1) {
@@ -926,21 +928,35 @@ export class DigestView extends ItemView {
       }
     };
   }
-  private renderOverviewSave(el: HTMLElement, article: ArticleSummary): void {
-    const actions = el.createDiv({cls:'note-digest-actions'});
-    const saved = savedOverviewRange(article);
+  private renderHeaderActions(el: HTMLElement, article: ArticleSummary, pane?: ArticlePane): boolean {
+    const actions = el.createDiv({cls:'note-digest-actions note-digest-header-actions'});
+    const label = pane ? MATERIAL_LABELS[pane] : '概览';
+    if (pane) {
+      const save = actions.createEl('button',{text:`导出${label}`,attr:{title:`在原文目录新建一份${label} Markdown 笔记`}});
+      save.onclick = async () => {
+        save.disabled = true;
+        try { await this.plugin.exportArticleMaterial(article,pane); } finally { save.disabled = false; }
+      };
+    }
+    const saved = savedOverviewRange(article,pane);
     if (saved) {
-      actions.createEl('button', {text:'查看文首'}).onclick = () => {
+      actions.createEl('button', {text:pane ? `查看已存${label}` : '查看文首'}).onclick = () => {
         void this.plugin.revealArticlePart(article, saved);
       };
-      return;
+      return true;
     }
-    const button = actions.createEl('button', {text:'添加到文首'});
+    const button = actions.createEl('button', {
+      text:pane ? '加入原文' : article.profile ? '仅添加概览' : '添加到文首',
+      attr:{title:pane ? `将${pane === 'summary' ? '全文概览和分节摘要' : label}作为折叠框加入文首，保留已有内容` : '将概览添加到文首'},
+    });
     const revision = this.renderRevision;
     button.onclick = async () => {
-      button.disabled = true;
+      if (button.disabled || revision !== this.renderRevision) return;
+      for (const control of el.querySelectorAll<HTMLButtonElement>('.note-digest-header-actions button, .note-digest-profile-tabs button')) {
+        control.disabled = true;
+      }
       try {
-        const saved = await this.plugin.saveOverview(article);
+        const saved = await this.plugin.saveOverview(article,pane);
         if (revision !== this.renderRevision) return;
         if (this.selectionView && 'source' in this.selectionView &&
             this.selectionView.source !== (saved.receipt?.before ?? saved.article.source)) this.selectionView = undefined;
@@ -948,13 +964,14 @@ export class DigestView extends ItemView {
           this.selectionView = rebaseSelectionAfterInsertion(this.selectionView, saved.receipt) ?? this.selectionView;
         }
         this.renderArticlePane(article.path, saved.article, {
-          status:saved.receipt ? '已添加到文首。' : '文首已有这份摘要。',
+          pane, status:saved.receipt ? `${label}已添加到文首。` : `文首已有这份${label}。`,
         });
       } catch (error) {
         if (revision !== this.renderRevision) return;
-        this.renderArticleSummary(article.path, article, error instanceof Error ? error.message : '写入失败。');
+        this.renderArticlePane(article.path, article, {pane, status:error instanceof Error ? error.message : '写入失败。'});
       }
     };
+    return false;
   }
   private renderInsertButtons(parent: HTMLElement, selection: SelectionSnapshot, translation: string, revision: number, onInserted: (receipt: InsertionReceipt) => void): void {
     let writes: HTMLElement | undefined;

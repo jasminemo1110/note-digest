@@ -2,6 +2,7 @@ import { articleBody, articleStart, frontmatterEnd, paragraphRanges, readingProj
 import { escapeMarkdown, rebaseSelectionAfterInsertion, type SelectionSnapshot, type SidebarSelection, type InsertionReceipt } from './core';
 import { parseMarkdown, proseText } from './markdown-source';
 import type { ArticleProfile } from './article-profile';
+import { articleMaterialMarkdown, MATERIAL_LABELS, type ArticlePane } from './article-material';
 import type { RootContent } from 'mdast';
 
 const SECTION_TARGET = 1800;
@@ -284,27 +285,29 @@ export function translationChunks(article: ArticleSummary, part: ArticlePart): A
   }));
 }
 
-function overviewMarkup(current: string, article: ArticleSummary) {
+function headerMarkup(current: string, article: ArticleSummary, pane?: ArticlePane) {
   if (!article.overview) throw new Error('没有可以添加到文首的概览。');
   const newline = current.match(/\r?\n/)?.[0] ?? '\n';
-  const title = article.batch ? `第 ${article.batch.index + 1} 篇摘要` : article.selection ? '选段摘要' : '中文摘要';
-  const content = escapeMarkdown(article.overview).replace(/[%$^:]/g, char => `&#${char.charCodeAt(0)};`);
-  const block = [SUMMARY_START, '', `> [!${SUMMARY_CALLOUT}]+ ${title}`,
-    ...content.split(/\r\n|\r|\n/).map(line => '> ' + line), '', SUMMARY_END].join(newline);
+  const title = pane ? MATERIAL_LABELS[pane] :
+    article.batch ? `第 ${article.batch.index + 1} 篇摘要` : article.selection ? '选段摘要' : '中文摘要';
+  const content = pane ? articleMaterialMarkdown(article,pane) :
+    escapeMarkdown(article.overview).replace(/[%$^:]/g, char => `&#${char.charCodeAt(0)};`);
+  const block = [SUMMARY_START, '', `> [!${SUMMARY_CALLOUT}]${pane ? '-' : '+'} ${title}`,
+    ...content.split(/\r\n|\r|\n/).map(line => pane && !line ? '>' : '> ' + line), '', SUMMARY_END].join(newline);
   const saved = savedSummaryRanges(current).find(range => current.slice(range.start, range.end).trimEnd() === block);
   return {block, newline, saved};
 }
 
 /** Match the same generated block the writer uses, including scope and escaped content. */
-export function savedOverviewRange(article: ArticleSummary): ArticlePart | undefined {
+export function savedOverviewRange(article: ArticleSummary, pane?: ArticlePane): ArticlePart | undefined {
   const source = articleFileSource(article);
   if (!source || !article.overview || !article.path) return;
-  return overviewMarkup(source, article).saved;
+  return headerMarkup(source, article, pane).saved;
 }
 
-export function overviewInsertion(current: string, article: ArticleSummary): InsertionReceipt | undefined {
+export function overviewInsertion(current: string, article: ArticleSummary, pane?: ArticlePane): InsertionReceipt | undefined {
   if (!article.path || current !== articleFileSource(article)) throw new Error('原文已修改，请重新打开 Digest。');
-  const {block, newline, saved} = overviewMarkup(current, article);
+  const {block, newline, saved} = headerMarkup(current, article, pane);
   if (saved) return;
   const offset = frontmatterEnd(current);
   const leading = offset > Number(current.startsWith('\uFEFF')) ? (current[offset - 1] === '\n' ? newline : newline.repeat(2)) : '';

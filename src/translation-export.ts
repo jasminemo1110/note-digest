@@ -1,3 +1,4 @@
+import { createMarkdownNote, siblingMarkdownPath, type ExportVault } from './markdown-export';
 import { articleFileSource, articleTranslationParagraphs, planArticleSummary, planSelectedSummary, type ArticleSummary } from './article-summary';
 import { articleTranslationFinished, planArticleTranslation, type ArticleTranslation } from './article-translation';
 import { escapeMarkdown, validateResult } from './core';
@@ -88,11 +89,8 @@ export function getTranslationRows(states: TranslationSource): ParagraphTranslat
 function notePath(article: ArticleSummary, all: boolean): string | undefined {
   const {path, batch, selection} = article;
   if (!path) return;
-  if (!/\.md$/i.test(path) || /[\\:\0\r\n]/.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')) {
-    throw new Error('无法确认原笔记的目录。');
-  }
   const scope = [selection && '选区', !all && batch && `第 ${batch.index + 1} 篇`].filter(Boolean).join(' · ');
-  return path.slice(0, -3) + ' - 译文' + (scope ? `（${scope}）` : '') + '.md';
+  return siblingMarkdownPath(path, '译文' + (scope ? `（${scope}）` : ''));
 }
 
 export function translationExport(states: TranslationSource): {text:string; markdown:string; path?:string} {
@@ -104,27 +102,9 @@ export function translationExport(states: TranslationSource): {text:string; mark
   return {text, markdown, path:notePath(article, Array.isArray(states))};
 }
 
-interface ExportVault {
-  getAbstractFileByPath(path: string): unknown;
-  create(path: string, data: string): Promise<unknown>;
-}
-
-/** Use Vault.create exclusively. A second writer may claim a name during the asynchronous source check. */
 export async function createTranslationNote(vault: ExportVault, states: TranslationSource,
   verify: () => void | Promise<void>): Promise<string> {
   const {path, markdown} = translationExport(states);
   if (!path) throw new Error('侧栏选区没有原笔记目录，请复制译文。');
-  for (let number = 1; ; number++) {
-    const target = number === 1 ? path : `${path.slice(0, -3)} (${number}).md`;
-    if (vault.getAbstractFileByPath(target)) continue;
-    await verify();
-    try {
-      await vault.create(target, markdown);
-      return target;
-    } catch (error) {
-      // Only a confirmed collision permits another create. An unrelated I/O error can be ambiguous.
-      if (!vault.getAbstractFileByPath(target) || !(error instanceof Error) ||
-          !(/already exists?|EEXIST|已存在/i.test(error.message) || ('code' in error && error.code === 'EEXIST'))) throw error;
-    }
-  }
+  return createMarkdownNote(vault,path,markdown,verify);
 }

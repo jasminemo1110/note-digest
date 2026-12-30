@@ -4,6 +4,8 @@ import {createRequire} from 'node:module';
 import {build} from 'esbuild';
 import {ResultCache} from '../src/result-cache';
 import {snapshot} from '../src/core';
+import {savedSummaryRanges} from '../src/anchors';
+import {articleMaterialMarkdown, MATERIAL_LABELS} from '../src/article-material';
 import {articleTranslationFinished, planArticleTranslation, type ArticleTranslation} from '../src/article-translation';
 import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
 import {planArticleSummary, overviewInsertion, readerSourceShift, type ArticleSummary} from '../src/article-summary';
@@ -468,4 +470,90 @@ test('the reader offset exception only covers complete leading summaries and the
     receipt.after.replace('# Topic','新增内容\n\n# Topic'),null,
   ]) assert.equal(readerSourceShift(previous,changed),undefined);
   assert.equal(readerSourceShift(previous,body.replace('# Topic','\r\n# Topic')),undefined);
+});
+
+test('each article page creates an independent sibling note and never replaces an existing file',async()=>{
+  const {plugin,doc,reads,requests,notices,guides}=workflow();
+  await plugin.summarizeCurrentArticle();
+  const article=guides.at(-1)!.article!;
+  const files=new Map([['a - 术语表.md','人工修订']]);
+  plugin.app.vault={
+    getAbstractFileByPath:(name:string)=>files.get(name),
+    create:async(name:string,text:string)=>{assert.ok(!files.has(name));files.set(name,text);},
+  };
+  for (const pane of ['summary','terms','other'] as const) {
+    const label=MATERIAL_LABELS[pane];
+    const name='a - '+label+(pane==='terms'?' (2)':'')+'.md';
+    await plugin.exportArticleMaterial(article,pane);
+    assert.equal(files.get(name),'# '+label+'\n\n'+articleMaterialMarkdown(article,pane)+'\n');
+    assert.ok(notices.at(-1)?.includes(name));
+  }
+  assert.equal(files.get('a - 术语表.md'),'人工修订');
+  assert.equal(doc.writes,0);
+  assert.equal(doc.source,source);
+  assert.equal(requests.length,0);
+  assert.equal(reads.length,1);
+  doc.source+=' changed';
+  await plugin.exportArticleMaterial(article,'terms');
+  assert.match(notices.at(-1)!,/修改/);
+  await assert.rejects(plugin.saveOverview(article,'other'),/修改/);
+  doc.source=source;
+  plugin.storage.read=async()=>{doc.file.path='other.md';return source;};
+  await plugin.exportArticleMaterial(article,'summary');
+  assert.match(notices.at(-1)!,/切换/);
+  assert.equal(files.size,4);
+  assert.equal(doc.writes,0);
+});
+
+test('three collapsed pages coexist with the old overview, preserving cache, location and reading scope',async()=>{
+  for (const nl of ['\n','\r\n']) {
+    const {plugin,doc,reads,guides,output,requests}=workflow();
+    doc.source=('\uFEFF---\ntags: [reading]\n---\n\n'+source).replaceAll('\n',nl);
+    await plugin.saveOverview({...planArticleSummary(path,doc.source),overview:'之前的概览'});
+    await plugin.summarizeCurrentArticle();
+    let article=guides.at(-1)!.article!;
+    const original=article;
+    await plugin.translateCurrentArticle();
+    const calls=requests.length;
+    const oldReader=output.at(-1)!.state.article;
+    for (const pane of ['summary','terms','other'] as const) {
+      const {article:updated,receipt}=await plugin.saveOverview(article,pane);
+      assert.ok(receipt);
+      assert.equal(doc.source.slice(0,receipt.offset)+doc.source.slice(receipt.offset+receipt.length),article.source);
+      article=updated;
+      const block=doc.source.slice(receipt.offset,receipt.offset+receipt.length);
+      assert.ok(block.includes('> [!note-digest-summary]- '+MATERIAL_LABELS[pane]));
+      assert.ok(block.includes(articleMaterialMarkdown(article,pane).split('\n').map(line=>line?'> '+line:'>').join(nl)));
+      assert.equal(overviewInsertion(doc.source,article,pane),undefined);
+      assert.deepEqual(article.parts,planArticleSummary(path,doc.source).parts);
+    }
+    assert.match(doc.source,/之前的概览/);
+    assert.equal(savedSummaryRanges(doc.source).length,4);
+    if (nl==='\r\n') assert.doesNotMatch(doc.source,/(?<!\r)\n/);
+    assert.equal(readerSourceShift(oldReader,doc.source),doc.source.length-original.source.length);
+    await plugin.openArticleProfile();
+    assert.equal(guides.at(-1)!.article?.source,doc.source);
+    assert.equal(guides.at(-1)!.expanded,true);
+    await plugin.translateCurrentArticle();
+    assert.equal(reads.length,1);
+    assert.equal(requests.length,calls);
+    assert.equal(doc.writes,4);
+  }
+});
+
+test('a modified saved page and unrelated notes survive a later insert and a last-moment edit aborts it',async()=>{
+  const {plugin,doc,reads,guides}=workflow();
+  await plugin.summarizeCurrentArticle();
+  const first=guides.at(-1)!.article!;
+  const {article}=await plugin.saveOverview(first,'terms');
+  doc.source=doc.source.replace('开头','个人释义');
+  const {article:latest}=await plugin.saveOverview(article,'other');
+  assert.match(doc.source,/个人释义/);
+  assert.equal(savedSummaryRanges(doc.source).length,2);
+  assert.equal(latest.source,doc.source);
+  const update=plugin.storage.update;
+  plugin.storage.update=async (...args:any[])=>{doc.source+=' final'; await update(...args);};
+  await assert.rejects(plugin.saveOverview(latest,'summary'),/再次变化/);
+  assert.equal(doc.source,latest.source+' final');
+  assert.equal(reads.length,1);
 });
