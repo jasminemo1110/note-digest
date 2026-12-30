@@ -1004,13 +1004,16 @@ test('volume choices reuse only finished results and enable full reading and exp
     return state;
   });
   (plugin as any).translateVolume = (plan:unknown,index:number)=>calls.push(['translate',index]);
+  (plugin as any).writeArticleTranslation = ()=>calls.push(['write']);
   plugin.translationLibrary.remember(b);
   view.renderArticleTranslation(b);
   assert.match(document.body.textContent!,/本次已完成 1\/2 篇/);
   assert.ok(!button('通读全文') && !button('导出全文译文'));
-  assert.ok(button('导出本篇译文'));
+  assert.ok(button('将本篇译文加入原文'));
+  button('阅读本篇').click();
+  button('导出本篇译文').click();
   button('翻译第 1 篇').click();
-  assert.deepEqual(calls,[['translate',0]]);
+  assert.deepEqual(calls,[['reader',b],['export',b],['translate',0]]);
   button('查看分篇').click();
   assert.ok(button('查看第 2 篇') && button('翻译第 1 篇'));
   await button('查看第 2 篇').onclick!(new (domEvent(document))('click') as any);
