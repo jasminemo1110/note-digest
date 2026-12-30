@@ -284,15 +284,28 @@ export function translationChunks(article: ArticleSummary, part: ArticlePart): A
   }));
 }
 
-export function overviewInsertion(current: string, article: ArticleSummary): InsertionReceipt | undefined {
-  if (!article.path || current !== articleFileSource(article)) throw new Error('原文已修改，请重新打开 Digest。');
+function overviewMarkup(current: string, article: ArticleSummary) {
   if (!article.overview) throw new Error('没有可以添加到文首的概览。');
   const newline = current.match(/\r?\n/)?.[0] ?? '\n';
   const title = article.batch ? `第 ${article.batch.index + 1} 篇摘要` : article.selection ? '选段摘要' : '中文摘要';
   const content = escapeMarkdown(article.overview).replace(/[%$^:]/g, char => `&#${char.charCodeAt(0)};`);
   const block = [SUMMARY_START, '', `> [!${SUMMARY_CALLOUT}]+ ${title}`,
     ...content.split(/\r\n|\r|\n/).map(line => '> ' + line), '', SUMMARY_END].join(newline);
-  if (savedSummaryRanges(current).some(range => current.slice(range.start, range.end).trimEnd() === block)) return;
+  const saved = savedSummaryRanges(current).find(range => current.slice(range.start, range.end).trimEnd() === block);
+  return {block, newline, saved};
+}
+
+/** Match the same generated block the writer uses, including scope and escaped content. */
+export function savedOverviewRange(article: ArticleSummary): ArticlePart | undefined {
+  const source = articleFileSource(article);
+  if (!source || !article.overview || !article.path) return;
+  return overviewMarkup(source, article).saved;
+}
+
+export function overviewInsertion(current: string, article: ArticleSummary): InsertionReceipt | undefined {
+  if (!article.path || current !== articleFileSource(article)) throw new Error('原文已修改，请重新打开 Digest。');
+  const {block, newline, saved} = overviewMarkup(current, article);
+  if (saved) return;
   const offset = frontmatterEnd(current);
   const leading = offset > Number(current.startsWith('\uFEFF')) ? (current[offset - 1] === '\n' ? newline : newline.repeat(2)) : '';
   const insertion = leading + block + newline.repeat(2);

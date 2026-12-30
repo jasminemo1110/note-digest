@@ -1,6 +1,6 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import type NoteDigestPlugin from './main';
-import { articleFileSource, articleFinished, articlePartIsLocated, MAX_SECTIONS, planArticleSummary, planSelectedSummary, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
+import { articleFileSource, articleFinished, articlePartIsLocated, MAX_SECTIONS, planArticleSummary, planSelectedSummary, savedOverviewRange, sectionAt, sectionSource, type ArticleSummary } from './article-summary';
 import { COLLECTION_LABELS, learningCardTitle, type Kind, type SaveTarget, type SaveUndo } from './collection';
 import { shortContext, sidebarSelection } from './reading-actions';
 import type { ClaudianExcerpt } from './claudian-draft';
@@ -26,6 +26,13 @@ type ResultPage = {
   restore: () => void;
 };
 type ResultHistoryEntry = {page: ResultPage; scroll: number};
+type ArticlePane = 'summary' | 'terms' | 'other';
+interface ArticleDisplay {
+  pane?: ArticlePane;
+  status?: string;
+  running?: boolean;
+  requestedSelection?: DigestSelection;
+}
 export class DigestView extends ItemView {
   private renderRevision = 0;
   private syncToolbar?: (pdf: boolean) => void;
@@ -152,7 +159,8 @@ export class DigestView extends ItemView {
     const hint = el.createEl('p', {cls:'note-digest-muted note-digest-mode-hint'});
     const studyHint = !mode ? '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。' :
       mode === 'idle' ? '已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。' : '';
-    const articleHint = '「Digest 全文」通读正文并整理摘要、术语等。「文章资料」只查看本机结果。';
+    const articleHint = mode === 'full' || mode === 'profile' ? '' :
+      '「Digest 全文」通读正文并整理摘要、术语等。「文章资料」打开本机术语表和其他资料。';
     this.syncToolbar = activePdf => {
       const showArticle = articleMode && !activePdf;
       modes.hidden = study.hidden = article.hidden = activePdf;
@@ -611,29 +619,39 @@ export class DigestView extends ItemView {
     const ranges = actions.createEl('button', {text:'查看分篇'});
     ranges.onclick = () => { void this.plugin.summarizeCurrentArticle(); };
   }
-  private renderProfile(el:HTMLElement, article:ArticleSummary, expanded:boolean):void {
-    const profile=article.profile;
+  private renderProfileSource(row: HTMLElement, article: ArticleSummary, section: number): void {
+    const part = article.parts[section];
+    if (!part || !articlePartIsLocated(article)) return;
+    const locate = row.createEl('button', {text:`原文 · 第 ${section + 1} 节`, cls:'note-digest-profile-source',
+      attr:{title:article.sections[section]?.title ?? '定位原文'}});
+    locate.onclick = () => { void this.plugin.revealArticlePart(article, part); };
+  }
+  private renderProfile(el: HTMLElement, article: ArticleSummary, pane: 'terms' | 'other'): void {
+    const profile = article.profile;
     if (!profile) return;
-    const box=el.createEl('details',{cls:'note-digest-profile'});
-    box.open=expanded;
-    box.createEl('summary',{text:`文章资料 · ${profile.terms.length} 个术语 · ${profile.people.length} 个人物或机构`});
-    if (profile.partial) {
-      box.createEl('p',{cls:'note-digest-muted',text:'已保留概览和分节摘要。未提供或无法核对的补充资料已略过。'});
+    const box = el.createDiv({cls:'note-digest-profile'});
+    if (pane === 'terms') {
+      if (!profile.terms.length) {
+        box.createEl('p', {text:'本次通读没有可与原文核对的术语。', cls:'note-digest-muted'});
+        return;
+      }
+      const list = box.createEl('ul', {cls:'note-digest-profile-list', attr:{'aria-label':'本文术语与建议译法'}});
+      for (const item of profile.terms) {
+        const row = list.createEl('li', {cls:'note-digest-profile-entry'});
+        row.createEl('strong', {text:item.term, attr:{lang:'en'}});
+        row.createEl('span', {text:' · ' + item.translation});
+        row.createDiv({text:item.meaning});
+        this.renderProfileSource(row, article, item.section);
+      }
+      return;
+    }
+    if (!profile.outline.length && !profile.people.length && !profile.style) {
+      box.createEl('p', {text:'本次通读没有可展示的其他资料。', cls:'note-digest-muted'});
     }
     if (profile.outline.length) {
       box.createEl('h5',{text:'论证与结构'});
       const outline=box.createEl('ol');
       for (const step of profile.outline) outline.createEl('li',{text:step});
-    }
-    if (profile.terms.length) {
-      box.createEl('h5',{text:'本文术语与建议译法'});
-      for (const item of profile.terms) {
-        const row=box.createDiv({cls:'note-digest-profile-entry'});
-        row.createEl('strong',{text:item.term,attr:{lang:'en'}});
-        row.createEl('span',{text:' · '+item.translation});
-        row.createEl('div',{text:item.meaning});
-        row.createEl('small',{text:`第 ${item.section+1} 节`,cls:'note-digest-muted'});
-      }
     }
     if (profile.people.length) {
       box.createEl('h5',{text:'人物与机构关系'});
@@ -641,7 +659,7 @@ export class DigestView extends ItemView {
         const row=box.createDiv({cls:'note-digest-profile-entry'});
         row.createEl('strong',{text:item.name});
         row.createEl('div',{text:item.description});
-        row.createEl('small',{text:`第 ${item.section+1} 节`,cls:'note-digest-muted'});
+        this.renderProfileSource(row, article, item.section);
       }
     }
     if (profile.style) {
@@ -651,7 +669,13 @@ export class DigestView extends ItemView {
   }
   renderArticleSummary(path: string, article?: ArticleSummary, status = '', running = false, requestedSelection?: DigestSelection,
       expandProfile = false): void {
+    this.renderArticlePane(path, article, {status, running, requestedSelection, pane:expandProfile ? 'terms' : 'summary'});
+  }
+  private renderArticlePane(path: string, article: ArticleSummary | undefined,
+      {status = '', running = false, requestedSelection, pane = 'summary'}: ArticleDisplay): void {
     const selection = article?.selection ?? requestedSelection;
+    const profile = !selection && !running && !article?.batch && article?.overview ? article.profile : undefined;
+    if (!profile) pane = 'summary';
     if (selection) this.selectionView = selection;
     else if (this.selectionView && (!('path' in this.selectionView) || this.selectionView.path !== path)) this.selectionView = undefined;
     const el = this.startRender();
@@ -662,19 +686,39 @@ export class DigestView extends ItemView {
         source: source === undefined ? undefined : {path:article.path, source},
         restore: () => {
           this.selectionView = rememberedSelection;
-          this.renderArticleSummary(path, article, running ? '摘要已停止。' : status, false, requestedSelection,expandProfile);
+          this.renderArticlePane(path, article, {status:running ? '摘要已停止。' : status, requestedSelection, pane});
         },
       };
     }
-    this.renderToolbar(el, selection ? 'summarize' : expandProfile ? 'profile' : 'full');
+    this.renderToolbar(el, selection ? 'summarize' : pane === 'summary' ? 'full' : 'profile');
     const title = path ? path.split('/').at(-1)!.replace(/\.md$/, '') : '侧栏选区';
     el.createEl('h3', {text:title, cls:'note-digest-original'});
+    if (profile && article) {
+      el.scrollTop = 0;
+      const tabs = el.createDiv({cls:'note-digest-profile-tabs', attr:{role:'group','aria-label':'通读结果'}});
+      const choices = [['summary','摘要'], ['terms',`术语表 (${profile.terms.length})`], ['other','其他资料']] as const;
+      for (const [next, label] of choices) {
+        const button = tabs.createEl('button', {text:label, attr:{'aria-pressed':String(pane === next)}});
+        button.onclick = () => {
+          if (pane === next || !button.isConnected) return;
+          this.renderArticlePane(path, article, {pane:next});
+          el.querySelector<HTMLButtonElement>('.note-digest-profile-tabs [aria-pressed="true"]')?.focus({preventScroll:true});
+        };
+      }
+      if (profile.partial && pane !== 'summary') {
+        el.createEl('p', {cls:'note-digest-muted', text:'未提供或无法核对的补充资料已略过。'});
+      }
+    }
     const batch = article?.batch;
     if (article && batch) {
       el.createEl('p', {text:`第 ${batch.index + 1} / ${batch.total} 篇${batch.label ? ` · ${batch.label}` : ''}`});
       if (!running) this.renderBatchNavigation(el, article);
     }
     if (status) el.createEl('p', {text:status, cls:'note-digest-result', attr:{role:'status','aria-live':'polite'}});
+    if (article && pane !== 'summary') {
+      this.renderProfile(el, article, pane);
+      return;
+    }
     const finished = article && articleFinished(article);
     if (running || !finished) {
       const actions = el.createDiv({cls:'note-digest-actions', attr:{'aria-label':'摘要进度'}});
@@ -699,7 +743,6 @@ export class DigestView extends ItemView {
       this.claudianContexts.set(overview, batch ? {title:`${title} · 第 ${batch.index + 1} 篇`} :
         selection ? {title, source:selection.text} : {title});
       if (path) this.renderOverviewSave(el, article);
-      this.renderProfile(el,article,expandProfile);
       if (article.parts.length === 1) this.renderSectionActions(el, article, 0);
     }
     if (article?.sections.length && article.parts.length > 1) {
@@ -837,6 +880,13 @@ export class DigestView extends ItemView {
   }
   private renderOverviewSave(el: HTMLElement, article: ArticleSummary): void {
     const actions = el.createDiv({cls:'note-digest-actions'});
+    const saved = savedOverviewRange(article);
+    if (saved) {
+      actions.createEl('button', {text:'查看文首'}).onclick = () => {
+        void this.plugin.revealArticlePart(article, saved);
+      };
+      return;
+    }
     const button = actions.createEl('button', {text:'添加到文首'});
     const revision = this.renderRevision;
     button.onclick = async () => {
@@ -849,7 +899,9 @@ export class DigestView extends ItemView {
         if (saved.receipt && this.selectionView && 'source' in this.selectionView) {
           this.selectionView = rebaseSelectionAfterInsertion(this.selectionView, saved.receipt) ?? this.selectionView;
         }
-        this.renderArticleSummary(article.path, saved.article, saved.receipt ? '已添加到文首。' : '文首已有这份摘要。');
+        this.renderArticlePane(article.path, saved.article, {
+          status:saved.receipt ? '已添加到文首。' : '文首已有这份摘要。',
+        });
       } catch (error) {
         if (revision !== this.renderRevision) return;
         this.renderArticleSummary(article.path, article, error instanceof Error ? error.message : '写入失败。');

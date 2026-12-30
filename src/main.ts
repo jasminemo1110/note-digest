@@ -939,7 +939,7 @@ export default class NoteDigestPlugin extends Plugin {
         await checkSource();
         if (cached) {
           panel.renderArticleSummary(path,{...plan,profile:cached,overview:cached.overview,sections:cached.sections},
-            '已读取本机文章资料。',false,undefined,intent==='cached');
+            intent === 'cached' ? '' : '已读取本机文章资料。',false,undefined,intent==='cached');
           return;
         }
         if (intent==='cached') {
@@ -996,7 +996,7 @@ export default class NoteDigestPlugin extends Plugin {
       await this.checkArticleSource(article);
       const file = this.app.vault.getFileByPath(article.path);
       if (!file) throw new Error('无法定位原文。');
-      const line = article.source.slice(0, part.start).split('\n').length - 1;
+      const line = (articleFileSource(article) ?? article.source).slice(0, part.start).split('\n').length - 1;
       const leaf = this.app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view instanceof MarkdownView && leaf.view.file === file);
       await (leaf ?? this.app.workspace.getLeaf(false)).openFile(file, {active: true, eState: {line}});
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法定位原文。'); }

@@ -4,7 +4,7 @@ import {JSDOM} from 'jsdom';
 import {build} from 'esbuild';
 import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAnnotationRemoval,type DigestResult,type InsertionReceipt,type PdfSelection,type SelectionSnapshot} from '../src/core';
 import {proseText} from '../src/markdown-source';
-import {articleTranslationParagraphs,planArticleSummary,sectionAt,selectDigestBatch} from '../src/article-summary';
+import {articleTranslationParagraphs,overviewInsertion,planArticleSummary,rebaseAfterOverview,savedOverviewRange,sectionAt,selectDigestBatch} from '../src/article-summary';
 import {planArticleTranslation,selectTranslationVolume} from '../src/article-translation';
 import {TranslationLibrary} from '../src/translation-library';
 import {changeArticleTranslation,changeSectionTranslation} from '../src/section-translation';
@@ -1032,32 +1032,136 @@ test('volume choices reuse only finished results and enable full reading and exp
   assert.ok(button('翻译第 2 篇'));
 });
 
-test('article notes are folded after Digest and safely shown on explicit local opening',()=>{
-  const {view,document,calls}=setup();
-  const article={...planArticleSummary('Essay.md','# First\n\nAlice writes about agency.'),overview:'总览',
-    sections:[{title:'标题',summary:'小节'}],profile:{terms:[{term:'agency',meaning:'行动能力',translation:'能动性',section:0}],
+function profileFixture() {
+  const {view,document,calls,plugin}=setup();
+  const overview='文章总览';
+  const sections=[{title:'引入',summary:'作者的例子。'},{title:'论证',summary:'自由的限制。'}];
+  const article={...planArticleSummary('Essay.md','# First\n\nAlice writes.\n\n# Second\n\nWe have agency.'), overview, sections,
+    profile:{overview,sections,terms:[{term:'agency',meaning:'行动能力',translation:'能动性',section:1}],
       people:[{name:'Alice',description:'<img src=x>',section:0}],outline:['提出问题'],style:'<script>example</script>'}};
+  const button=(label:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent===label)!;
+  const active=()=>document.querySelector('.note-digest-profile-tabs button[aria-pressed="true"]')?.textContent;
+  return {view,document,calls,plugin,article,button,active};
+}
+
+test('Digest shows only the summary, cached notes open on terms and local switches never request or write',()=>{
+  const {view,document,calls,article,button,active}=profileFixture();
   view.renderArticleSummary(article.path,article);
-  const details=()=>document.querySelector<HTMLDetailsElement>('.note-digest-profile')!;
-  assert.equal(details().open,false);
-  const open=[...document.querySelectorAll('button')].find(b=>b.textContent==='文章资料')!;
-  open.click();
+  assert.equal(active(),'摘要');
+  assert.match(document.body.textContent!,/文章总览.*分节摘要.*自由的限制/);
+  assert.ok(button('添加到文首') && button('翻译本节') && button('重新生成'));
+  assert.ok(button('术语表 (1)') && button('其他资料'));
+  assert.equal(document.querySelector('.note-digest-profile'),null);
+  button('文章资料').click();
   assert.deepEqual(calls,[['profile']]);
-  view.renderArticleSummary(article.path,article,'',false,undefined,true);
-  assert.equal(details().open,true);
-  assert.match(details().textContent!,/agency · 能动性行动能力第 1 节/);
-  assert.match(details().textContent!,/Alice<img src=x>/);
-  assert.equal(details().querySelector('script,img'),null);
+  view.contentEl.scrollTop=480;
+  view.renderArticleSummary(article.path,article,'已读取本机文章资料。',false,undefined,true);
+  assert.equal(active(),'术语表 (1)');
+  assert.equal(view.contentEl.scrollTop,0);
+  assert.match(document.querySelector('.note-digest-profile-list')!.textContent!,/agency · 能动性行动能力原文 · 第 2 节/);
+  assert.doesNotMatch(document.body.textContent!,/文章总览|分节摘要|自由的限制|提出问题|Alice|文风|添加到文首|翻译本节|重新生成/);
+  button('其他资料').click();
+  assert.equal(active(),'其他资料');
+  assert.match(document.body.textContent!,/提出问题.*Alice<img src=x>.*<script>example<\/script>/);
+  assert.doesNotMatch(document.body.textContent!,/文章总览|分节摘要|添加到文首|agency|翻译本节|重新生成/);
+  assert.equal(document.querySelector('script,img'),null);
+  button('摘要').click();
+  assert.equal(active(),'摘要');
+  assert.match(document.body.textContent!,/文章总览.*添加到文首/);
+  button('术语表 (1)').click();
+  assert.equal(active(),'术语表 (1)');
+  assert.deepEqual(calls,[['profile']]);
+  button('原文 · 第 2 节').click();
+  assert.deepEqual(calls.at(-1),['locate',article,article.parts[1]]);
+  button('其他资料').click();
+  button('原文 · 第 1 节').click();
+  assert.deepEqual(calls.at(-1),['locate',article,article.parts[0]]);
 });
 
-test('incomplete supporting notes leave a readable summary and no empty headings in the article view',()=>{
-  const {view,document,calls}=setup();
-  const article={...planArticleSummary('Example.md','Read this.'),overview:'已完成概览',
-    sections:[{title:'标题',summary:'摘要'}], profile:{terms:[],people:[],outline:[],style:'',partial:true}};
-  view.renderArticleSummary(article.path,article,'',false,undefined,true);
-  assert.match(document.body.textContent!,/已完成概览/);
-  const details=document.querySelector('.note-digest-profile')!;
-  assert.match(details.textContent!,/已略过/);
-  assert.equal(details.querySelector('h5,ol'),null);
-  assert.equal(calls.length,0);
+test('missing terms and partial notes have clear empty states and keep the summary accessible',()=>{
+  const {view,document,calls,article,button,active}=profileFixture();
+  const profile={...article.profile,terms:[],people:[],outline:[],style:'',partial:true};
+  view.renderArticleSummary(article.path,{...article,profile},'',false,undefined,true);
+  assert.equal(active(),'术语表 (0)');
+  assert.match(document.body.textContent!,/已略过.*没有可与原文核对的术语/);
+  assert.equal(document.querySelector('.note-digest-profile-entry'),null);
+  assert.ok(!button('添加到文首'));
+  button('其他资料').click();
+  assert.equal(document.querySelector('.note-digest-profile h5, .note-digest-profile ol'),null);
+  assert.match(document.body.textContent!,/没有可展示的其他资料/);
+  button('摘要').click();
+  assert.match(document.body.textContent!,/文章总览/);
+  assert.ok(button('添加到文首'));
+  assert.deepEqual(calls,[]);
+});
+
+test('local profile panes round trip with the history entry, article identity and scroll position',async()=>{
+  const {view,document,article,calls,button,active}=profileFixture();
+  view.renderArticleSummary(article.path,article);
+  button('其他资料').click();
+  view.contentEl.scrollTop=81;
+  assert.ok(view.rememberResult(document.querySelector('.note-digest-profile-entry')));
+  view.render(selected,explained);
+  assert.equal(active(),undefined);
+  await document.querySelector<HTMLButtonElement>('.note-digest-back')!.onclick!(new (domEvent(document))('click') as any);
+  assert.equal(active(),'其他资料');
+  assert.equal(view.contentEl.scrollTop,81);
+  assert.deepEqual(calls,[['history',{path:article.path,source:article.source}]]);
+  view.renderArticleSummary(article.path,article,'',false,selected);
+  assert.equal(active(),undefined);
+});
+
+test('jump to the note header appears only after a confirmed insert or an already present overview',async()=>{
+  for (const result of ['added','existing','failed']) {
+    const {view,document,plugin,calls,article,button}=profileFixture();
+    const event=new (domEvent(document))('click') as any;
+    const receipt=overviewInsertion(article.source,article)!;
+    const saved=rebaseAfterOverview(article,receipt);
+    plugin.saveOverview=async()=>{
+      if (result==='failed') throw new Error('未写入。');
+      return {article:saved,receipt:result==='added'?receipt:undefined};
+    };
+    view.renderArticleSummary(article.path,article);
+    assert.ok(!button('查看文首'));
+    await button('添加到文首').onclick!(event);
+    if (result==='failed') {
+      assert.ok(!button('查看文首'));
+      assert.deepEqual(calls,[]);
+      continue;
+    }
+    assert.ok(!button('添加到文首') && button('查看文首'));
+    assert.deepEqual(calls,[]);
+    button('查看文首').click();
+    assert.deepEqual(calls,[['locate',saved,savedOverviewRange(saved)]]);
+    view.renderArticleSummary(article.path,saved);
+    assert.ok(button('查看文首') && !button('添加到文首'));
+    button('术语表 (1)').click();
+    button('摘要').click();
+    assert.ok(button('查看文首') && !button('添加到文首'));
+    view.renderArticleSummary(article.path,{...saved,overview:'不同的摘要'});
+    assert.ok(button('添加到文首') && !button('查看文首'));
+  }
+});
+
+test('reader notices only reflect the latest verified change, never a delayed read of the original',async()=>{
+  const {reader,state,rows}=readerFixture();
+  await reader.onOpen();
+  reader.present(state,rows);
+  const status=reader.contentEl.querySelector('.note-digest-reader-status');
+  const {article}=state;
+  const receipt=overviewInsertion(article.source,{...article,overview:'已保存的摘要'})!;
+  reader.sourceChanged(article.path,async()=>receipt.after);
+  await Promise.resolve();
+  assert.equal(status.textContent,'');
+  let resolve!:(value:string)=>void;
+  const slow=new Promise<string>(done=>{resolve=done;});
+  reader.sourceChanged(article.path,()=>slow);
+  reader.sourceChanged(article.path,async()=>receipt.after+' Edit.');
+  await Promise.resolve();
+  resolve(article.source);
+  await Promise.resolve();
+  assert.match(status.textContent,/原文有变化/);
+  reader.sourceChanged(article.path,async()=>article.source);
+  await Promise.resolve();
+  assert.equal(status.textContent,'');
 });
