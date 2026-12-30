@@ -28,6 +28,7 @@ type ResultPage = {
 type ResultHistoryEntry = {page: ResultPage; scroll: number};
 export class DigestView extends ItemView {
   private renderRevision = 0;
+  private syncToolbar?: (pdf: boolean) => void;
   private pdfPageDisplay?: string;
   private translationDisplay?: {
     state: ArticleTranslation; progress: HTMLElement; actions: HTMLElement;
@@ -45,6 +46,7 @@ export class DigestView extends ItemView {
   getIcon(): string { return 'book-open-text'; }
   async onOpen(): Promise<void> { this.render(); }
   async onClose(): Promise<void> {
+    this.syncToolbar = undefined;
     this.plugin.stopArticleTranslation();
     this.clearResultHistory();
     this.currentResult = undefined;
@@ -111,37 +113,64 @@ export class DigestView extends ItemView {
   }
   private renderToolbar(el: HTMLElement, mode?: Action | 'idle' | 'full' | 'pdf-page' | 'article-translation', pdf = false): void {
     const actions = el.createDiv({cls:'note-digest-actions note-digest-toolbar', attr:{'aria-label':'阅读操作'}});
+    const modes = actions.createDiv({cls:'note-digest-modes',attr:{role:'group','aria-label':'使用场景'}});
+    const study = modes.createEl('button', {text:'英语学习'});
+    const article = modes.createEl('button', {text:'文章阅读'});
+    let articleMode = mode === 'full' || mode === 'article-translation';
+    for (const button of [study, article]) {
+      // Keep both the live selection and the current result when changing tools.
+      button.onmousedown = event => event.preventDefault();
+      button.onclick = () => {
+        if (button.hidden) return;
+        articleMode = button === article;
+        this.updatePdfPageAction(false);
+      };
+    }
     this.renderResultNavigation(actions);
     const choices = [
-      ['翻译', 'translate', () => this.plugin.runSelectionAction('translate', this.selectionView)],
-      ['语境解释', 'explain', () => this.plugin.runSelectionAction('explain', this.selectionView)],
-      ['Digest 全文', 'full', () => this.plugin.summarizeCurrentArticle()],
-      ['Digest 选中段落', 'summarize', () => this.plugin.summarizeSelection(this.selectionView)],
-      ['翻译全文', 'article-translation', () => this.plugin.translateCurrentArticle()],
+      ['翻译', 'translate', 'study', () => this.plugin.runSelectionAction('translate', this.selectionView)],
+      ['语境解释', 'explain', 'study', () => this.plugin.runSelectionAction('explain', this.selectionView)],
+      ['Digest 选中段落', 'summarize', 'study', () => this.plugin.summarizeSelection(this.selectionView)],
+      ['Digest 全文', 'full', 'article', () => this.plugin.summarizeCurrentArticle()],
+      ['翻译全文', 'article-translation', 'article', () => this.plugin.translateCurrentArticle()],
     ] as const;
-    for (const [label, action, run] of choices) {
-      const markdown = action === 'full' || action === 'summarize' || action === 'article-translation';
+    const tools = choices.map(([label, action, group, run]) => {
       const button = actions.createEl('button', {text:label, attr:{'aria-pressed':String(action === mode)}});
-      if (markdown) button.dataset.noteDigestMarkdownAction = 'true';
       // Keep the text selection alive until the handler captures its current range.
       button.onmousedown = event => event.preventDefault();
-      button.onclick = () => { void run(); };
-    }
+      button.onclick = () => { if (!button.hidden) void run(); };
+      return {button, action, group};
+    });
     const page = actions.createEl('button', {text:'翻译本页', cls:'note-digest-translate-pdf-page', attr:{'aria-pressed':String(mode === 'pdf-page')}});
-    page.onclick = () => { void this.plugin.translateCurrentPdfPage(); };
+    page.onclick = () => { if (!page.hidden) void this.plugin.translateCurrentPdfPage(); };
     const folds = el.createDiv({cls:'note-digest-fold-actions'});
-    folds.dataset.noteDigestMarkdownAction = 'true';
     for (const expanded of [true, false]) {
       const button = folds.createEl('button', {text:expanded ? '展开本文译文' : '收起本文译文'});
-      button.onclick = () => this.plugin.setTranslationFolds(expanded);
+      button.onclick = () => { if (!folds.hidden) this.plugin.setTranslationFolds(expanded); };
     }
+    const hint = el.createEl('p', {cls:'note-digest-muted note-digest-mode-hint'});
+    const studyHint = !mode ? '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。' :
+      mode === 'idle' ? '已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。' : '';
+    const articleHint = '「Digest 全文」生成摘要。也可直接点「翻译全文」逐段对照。';
+    this.syncToolbar = activePdf => {
+      const showArticle = articleMode && !activePdf;
+      modes.hidden = study.hidden = article.hidden = activePdf;
+      study.setAttribute('aria-pressed', String(!showArticle));
+      article.setAttribute('aria-pressed', String(showArticle));
+      const visibleGroup = showArticle ? 'article' : 'study';
+      for (const {button, action, group} of tools) {
+        button.hidden = group !== visibleGroup || (activePdf && action === 'summarize');
+      }
+      page.hidden = !activePdf;
+      folds.hidden = !showArticle;
+      hint.textContent = showArticle ? articleHint : activePdf && mode === 'idle' ? '' : studyHint;
+      hint.hidden = !hint.textContent;
+    };
     const extension = this.app.workspace.getActiveFile()?.extension?.toLowerCase();
     this.updatePdfPageAction(extension ? extension === 'pdf' : pdf);
   }
   updatePdfPageAction(active: boolean): void {
-    const button = this.contentEl.querySelector<HTMLButtonElement>('.note-digest-translate-pdf-page');
-    if (button) button.hidden = !active;
-    for (const action of this.contentEl.querySelectorAll<HTMLElement>('[data-note-digest-markdown-action]')) action.hidden = active;
+    this.syncToolbar?.(active);
   }
   private renderResultNavigation(actions: HTMLElement): void {
     if (!this.previousResults.length && !this.nextResults.length) return;
@@ -188,16 +217,13 @@ export class DigestView extends ItemView {
     const active = this.app.workspace.getActiveFile();
     this.renderToolbar(el, selection ? mode : undefined, !!pdf || (!selection && active?.extension?.toLowerCase() === 'pdf'));
     if (!selection) {
-      el.createEl('p', {text: '选中 Markdown、PDF 或侧栏里的英文，再点击 Digest 或按 D。'});
       if (active) this.renderCollection(active.path); return;
     }
     const article = 'source' in selection ? selection : undefined;
     const savedSource = article ?? pdf;
     if (pdf) el.createEl('p', {text:`${pdf.path.split('/').at(-1)} · 第 ${pdf.pdf.page} 页`, cls:'note-digest-muted'});
     else if (!article) el.createEl('p', {text: '侧栏 · 临时选区', cls:'note-digest-muted'});
-    if (mode === 'idle') {
-      el.createEl('p', {text:'已选中较长文字。点「翻译」查看选区的逐段对照，或点「Digest 选中段落」查看摘要。',cls:'note-digest-muted'}); return;
-    }
+    if (mode === 'idle') return;
     if (status) el.createEl('p',{text:status,cls:'note-digest-result',attr:{role:'status','aria-live':'polite'}});
     if (selection.originalSelection && (mode === 'translate' || mode === 'explain')) {
       el.createEl('p', {text:`选区已调整：原选「${selection.originalSelection.text}」，按「${selection.text}」查词。`,
@@ -722,7 +748,7 @@ export class DigestView extends ItemView {
         },
       };
     }
-    this.renderToolbar(el);
+    this.renderToolbar(el, article.selection ? 'summarize' : 'full');
     const actions = el.createDiv({cls:'note-digest-actions'});
     const back = actions.createEl('button', {text:'返回摘要'});
     back.onclick = () => { void this.plugin.returnToDigest(this, article, scroll); };

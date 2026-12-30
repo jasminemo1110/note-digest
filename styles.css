@@ -31,8 +31,21 @@
 .note-digest-saved-translation { color: var(--text-muted); white-space: pre-wrap; margin-top: 0; }
 .note-digest-toolbar { position: sticky; top: 0; z-index: 1; background: var(--background-primary); padding: 8px 0; }
 .note-digest-history { display: inline-flex; gap: 4px; }
-.note-digest-toolbar button[aria-pressed="true"] { color: var(--text-on-accent); background: var(--interactive-accent); }
-.note-digest-toolbar button[hidden] { display: none; }
+.note-digest-toolbar > button[aria-pressed="true"] { color: var(--text-on-accent); background: var(--interactive-accent); }
+.note-digest-toolbar [hidden], .note-digest-mode-hint[hidden], .note-digest-fold-actions[hidden] { display: none; }
+.note-digest-modes:not([hidden]) {
+  display: flex; flex: 1 0 100%; gap: 3px;
+  padding: 3px; background: var(--background-secondary); border-radius: var(--radius-m);
+}
+.note-digest-modes button {
+  flex: 1; padding-inline: 6px; box-shadow: none; border: 0;
+  color: var(--text-muted); background: transparent;
+}
+.note-digest-modes button[aria-pressed="true"] {
+  color: var(--text-normal); background: var(--background-primary); box-shadow: var(--input-shadow); font-weight: 600;
+}
+.note-digest-modes button:hover { color: var(--text-accent); }
+.note-digest-mode-hint { margin: 0 0 12px; line-height: 1.5; }
 .callout[data-callout="note-digest-summary"] { --callout-icon: lucide-align-left; }
 .note-digest-fold-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 0 12px; }
 .note-digest-fold-actions button {

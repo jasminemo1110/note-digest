@@ -77,7 +77,11 @@ test('PDF results open in the ordinary learning panel with page-specific indepen
   assert.deepEqual(labels.slice(0, 2), ['翻译', '语境解释']);
   assert.ok(!labels.includes('Digest 全文'));
   assert.ok(!labels.includes('翻译全文'));
+  assert.ok(!labels.includes('英语学习') && !labels.includes('文章阅读'));
+  assert.ok(labels.includes('翻译本页'));
   view.updatePdfPageAction(false);
+  const article = [...document.querySelectorAll<HTMLButtonElement>('button:not([hidden])')].find(button => button.textContent === '文章阅读')!;
+  article.click();
   assert.ok([...document.querySelectorAll('button:not([hidden])')].some(button => button.textContent === '翻译全文'));
   assert.ok(labels.includes('取消收藏高亮'));
   assert.ok(labels.includes('返回 PDF 原文'));
@@ -393,7 +397,7 @@ test('nested Digest results return one page at a time and restore each reading p
   assert.ok(example(exampleB));
   assert.equal(view.contentEl.scrollTop, 63);
   assert.equal(forward()?.disabled, true);
-  assert.equal(document.querySelector('[aria-pressed="true"]')?.textContent, '语境解释');
+  assert.equal(document.querySelector('.note-digest-toolbar > [aria-pressed="true"]')?.textContent, '语境解释');
   await back()!.onclick!(event);
   assert.ok(example(exampleA));
   assert.equal(view.contentEl.scrollTop, 145);
@@ -433,7 +437,7 @@ test('the arrow revisits completed results in order and a new lookup replaces th
 
   await forward().onclick!(event);
   assert.ok(example(exampleB));
-  assert.equal(document.querySelector('[aria-pressed="true"]')?.textContent, '语境解释');
+  assert.equal(document.querySelector('.note-digest-toolbar > [aria-pressed="true"]')?.textContent, '语境解释');
   assert.equal(view.contentEl.scrollTop, 63);
   await forward().onclick!(event);
   assert.equal(heading(), 'revise');
@@ -521,6 +525,7 @@ test('full summary is reachable without selecting text and partial results offer
   const button = (text: string) => [...document.querySelectorAll('button')].find(button => button.textContent === text)!;
   view.render();
   assert.equal(calls.length, 0);
+  button('文章阅读').click();
   button('Digest 全文').click();
   const article = {...planArticleSummary('Clippings/Long Essay.md', '# First\nOne.\n# Second\nTwo.'), sections: [{title: '<img src=x>', summary: '第一节内容'}]};
   view.renderArticleSummary(article.path, article, '正在总结第 2/2 节…', true);
@@ -533,28 +538,60 @@ test('full summary is reachable without selecting text and partial results offer
   assert.deepEqual(calls, [['summarize'], ['locate', article, article.parts[0]], ['stop'], ['retry', article]]);
 });
 
-test('short actions come first in both selection and Digest views and use the remembered selection as fallback', () => {
+test('switching reading tools preserves the live selection and the result without running an action', () => {
   const {view, document, calls} = setup();
-  const toolbarButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.note-digest-toolbar button:not([hidden])'));
-  const order = ['翻译', '语境解释', 'Digest 全文', 'Digest 选中段落', '翻译全文'];
+  const visible = () => [...document.querySelectorAll<HTMLButtonElement>('.note-digest-toolbar button:not([hidden])')];
+  const labels = () => visible().map(button => button.textContent);
+  const tool = (label: string) => visible().find(button => button.textContent === label)!;
+  const study = ['英语学习', '文章阅读', '翻译', '语境解释', 'Digest 选中段落'];
+  const article = ['英语学习', '文章阅读', 'Digest 全文', '翻译全文'];
+  view.render();
+  assert.deepEqual(labels(), study);
+  assert.equal(tool('英语学习').getAttribute('aria-pressed'), 'true');
+  const hiddenFull = [...document.querySelectorAll('button')].find(button => button.textContent === 'Digest 全文')!;
+  hiddenFull.click();
+  assert.deepEqual(calls, []);
+  tool('文章阅读').click();
+  assert.deepEqual(labels(), article);
+  assert.match(document.querySelector('.note-digest-mode-hint')!.textContent!, /Digest 全文/);
   view.render(selected, explained);
-  assert.deepEqual(toolbarButtons().map(button => button.textContent), order);
-  assert.equal(toolbarButtons()[1].getAttribute('aria-pressed'), 'true');
-  toolbarButtons()[2].click();
+  assert.deepEqual(labels(), study);
+  assert.equal(tool('语境解释').getAttribute('aria-pressed'), 'true');
+  const result = document.querySelector('blockquote')!;
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(result);
+  selection.addRange(range);
+  const down = new document.defaultView!.MouseEvent('mousedown', {bubbles:true, cancelable:true});
+  tool('文章阅读').dispatchEvent(down);
+  assert.ok(down.defaultPrevented);
+  tool('文章阅读').click();
+  assert.deepEqual(labels(), article);
+  assert.equal(tool('文章阅读').getAttribute('aria-pressed'), 'true');
+  assert.equal(document.querySelector('blockquote'), result);
+  assert.equal(selection.toString(), selected.context);
+  assert.deepEqual(calls, []);
+  tool('Digest 全文').click();
   assert.deepEqual(calls.at(-1), ['summarize']);
   view.renderArticleSummary(selected.path, undefined, '正在读取正文…', true);
-  assert.deepEqual(toolbarButtons().map(button => button.textContent), order);
-  assert.equal(toolbarButtons()[2].getAttribute('aria-pressed'), 'true');
-  const down = new document.defaultView!.MouseEvent('mousedown', {bubbles:true, cancelable:true});
-  toolbarButtons()[1].dispatchEvent(down);
-  assert.ok(down.defaultPrevented);
-  toolbarButtons()[1].click();
+  assert.deepEqual(labels(), article);
+  assert.equal(tool('Digest 全文').getAttribute('aria-pressed'), 'true');
+  tool('英语学习').click();
+  assert.deepEqual(labels(), study);
+  assert.equal(document.querySelector('[role="status"]')?.textContent, '正在读取正文…');
+  const lookupDown = new document.defaultView!.MouseEvent('mousedown', {bubbles:true, cancelable:true});
+  tool('语境解释').dispatchEvent(lookupDown);
+  assert.ok(lookupDown.defaultPrevented);
+  tool('语境解释').click();
   assert.deepEqual(calls.at(-1), ['run', selected, 'explain']);
-  toolbarButtons()[3].click();
+  tool('Digest 选中段落').click();
   assert.deepEqual(calls.at(-1), ['summarizeSelection', selected]);
-
+  view.renderArticleSummary(selected.path, undefined, '正在读取选区…', true, selected);
+  assert.deepEqual(labels(), study);
+  assert.equal(tool('Digest 选中段落').getAttribute('aria-pressed'), 'true');
   view.renderArticleSummary('other.md', undefined, '正在读取正文…', true);
-  toolbarButtons()[0].click();
+  tool('英语学习').click();
+  tool('翻译').click();
   assert.deepEqual(calls.at(-1), ['run', undefined, 'translate']);
 });
 
@@ -788,10 +825,19 @@ test('fold actions control the current Markdown article and hide for PDFs', () =
   (plugin as any).setTranslationFolds = (expanded:boolean) => calls.push(expanded);
   view.render();
   const actions = document.querySelector<HTMLElement>('.note-digest-fold-actions')!;
+  assert.equal(actions.hidden, true);
+  [...document.querySelectorAll('button')].find(button => button.textContent === '文章阅读')!.click();
+  assert.equal(actions.hidden, false);
   for (const button of actions.querySelectorAll('button')) button.click();
   assert.deepEqual(calls, [true,false]);
   view.updatePdfPageAction(true);
   assert.equal(actions.hidden,true);
+  const visible = () => [...document.querySelectorAll('.note-digest-toolbar button:not([hidden])')].map(button => button.textContent);
+  assert.deepEqual(visible(), ['翻译','语境解释','翻译本页']);
+  view.updatePdfPageAction(false);
+  assert.equal(actions.hidden,false);
+  assert.ok(visible().includes('翻译全文') && !visible().includes('翻译本页'));
+  assert.deepEqual(calls, [true,false]);
 });
 
 test('one-click article translation preserves visible text while rendering progress, stop and individual retry', () => {
@@ -802,12 +848,15 @@ test('one-click article translation preserves visible text while rendering progr
   mock.stopArticleTranslation = () => calls.push('stop');
   const button = (text:string) => [...document.querySelectorAll('button')].find(b=>b.textContent===text)!;
   view.render();
+  button('文章阅读').click();
   button('翻译全文').click();
   assert.deepEqual(calls,['article']);
   const state = selectTranslationVolume(planArticleTranslation(planArticleSummary('Essay.md','# Start\n\nOne.\n\n# End\n\nTwo.')));
   state.article.overview = '概览';
   state.translations[0] = [{source:'Start',translation:'开头',start:0,end:7},{source:'One.',translation:'一。',start:9,end:13}];
   view.renderArticleTranslation(state,'',true);
+  assert.equal(button('文章阅读').getAttribute('aria-pressed'),'true');
+  assert.equal(button('翻译全文').hidden,false);
   assert.match(document.body.textContent!, /全文概览概览/);
   assert.match(document.body.textContent!, /2\/4 段/);
   button('停止翻译').click();
