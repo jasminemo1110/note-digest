@@ -93,6 +93,12 @@ export default class NoteDigestPlugin extends Plugin {
       if (!checking) void this.openCurrentReader();
       return true;
     }});
+    this.addCommand({id:'link-reading-note',name:'补上阅读笔记双链',checkCallback:checking=>{
+      const file = this.currentSourceFile();
+      if (!file || file.extension !== 'md' || this.collection.isLearningNote(file.path)) return false;
+      if (!checking) void this.linkReadingNote(file.path);
+      return true;
+    }});
     this.addCommand({id:'translate-article', name:'翻译全文', checkCallback: checking => {
       const file = this.currentSourceFile();
       if (!file || file.extension !== 'md' || this.collection.isLearningNote(file.path)) return false;
@@ -743,6 +749,13 @@ export default class NoteDigestPlugin extends Plugin {
 
   readingNoteLabel(path: string): string {
     return this.readingNotes.label(path);
+  }
+  private async linkReadingNote(path:string):Promise<void> {
+    try {
+      await this.readingNotes.ensureLinks(path);
+      new Notice('已核对原文和阅读笔记的双链。');
+    } catch (error) { new Notice(error instanceof Error ? error.message : '无法建立阅读笔记双链。'); }
+    finally { this.refreshReadingTools(); }
   }
   async toggleReadingNotes(path: string, expectedLabel: string): Promise<void> {
     try {

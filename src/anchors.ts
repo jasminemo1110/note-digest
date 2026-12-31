@@ -1,3 +1,5 @@
+import { readingLinkRanges } from './reading-links';
+
 /** Generated learning sections never become source material or contextual matches. */
 export const LEARNING_BOUNDARY = '\n\n<!-- note-digest:learning -->\n';
 export const LEARNING_HEADING = '## Note Digest 学习笔记';
@@ -28,6 +30,7 @@ export function translationRanges(source: string) {
 
 /** Unrecognized plugin markup must not be included as English or overwritten. */
 export function assertNoBrokenTranslation(text: string): void {
+  if (text.includes('<!-- note-digest:reading-link:')) throw new Error('阅读笔记链接标记不完整，请检查原文。');
   if (/<!-- note-digest:section-translation|\[!note-digest-translation[|\]]/.test(text)) {
     throw new Error('原文中的译文标记不完整，请检查译文框。未改动笔记。');
   }
@@ -36,7 +39,7 @@ export function assertNoBrokenTranslation(text: string): void {
 /** Omit saved translations for AI and section planning, with offsets back to the real note. */
 export function readingProjection(source: string, start: number, end: number, body = source,
     extra: readonly {start:number;end:number}[] = []) {
-  const omitted = [...translationRanges(source), ...savedSummaryRanges(source), ...extra]
+  const omitted = [...translationRanges(source), ...readingHeaderRanges(source), ...extra]
     .filter(range => range.end > start && range.start < end)
     .map(range => ({start: Math.max(start, range.start), end: Math.min(end, range.end)}))
     .sort((a,b) => a.start-b.start || b.end-a.end);
@@ -78,9 +81,14 @@ export function savedSummaryRanges(source: string): {start: number; end: number}
     ({start:start + match.index, end:start + match.index + match[0].length}));
 }
 
+export function readingHeaderRanges(source: string): {start: number; end: number}[] {
+  return [...savedSummaryRanges(source),...readingLinkRanges(source)].sort((a,b)=>a.start-b.start);
+}
+
 export function articleStart(source: string): number {
   let prefix = frontmatterEnd(source);
-  for (const range of savedSummaryRanges(source)) {
+  for (const range of readingHeaderRanges(source)) {
+    if (range.start < prefix) continue;
     if (source.slice(prefix, range.start).trim()) break;
     prefix = range.end;
   }
@@ -89,7 +97,7 @@ export function articleStart(source: string): number {
 
 export function articleBody(source: string): string {
   let body = beforeLearningSection(source);
-  for (const {start, end} of [...savedSummaryRanges(source), ...translationRanges(source)]) {
+  for (const {start, end} of [...readingHeaderRanges(source), ...translationRanges(source)]) {
     if (start < body.length) body = body.slice(0, start) + body.slice(start, end).replace(/[^\r\n]/g, ' ') + body.slice(end);
   }
   return body.trimEnd();

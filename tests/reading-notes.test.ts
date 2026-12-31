@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {App, WorkspaceLeaf} from 'obsidian';
 import {ReadingNotes, isReadingNoteText} from '../src/reading-notes';
+import {digestText} from '../src/anchors';
+import {readingLinkRanges} from '../src/reading-links';
 
 const path = 'Reading/Essay.md';
 const other = 'Reading/Other.md';
@@ -11,6 +13,7 @@ function setup() {
   type File = {path:string; text:string; parent:{children:File[]}};
   const files = new Map<string, File>();
   const created: string[] = [];
+  const writes: string[] = [];
   const local = new Map<string, unknown>();
   const folder = {children:[] as File[]};
   const put = (path:string,text:string) => {
@@ -24,10 +27,17 @@ function setup() {
   const reader = {parent:{},view:{getViewType:()=> 'note-digest-reader'}} as unknown as WorkspaceLeaf;
   let beforeCreate = (_name:string)=>{};
   let beforeSave = ()=>{};
+  let beforeProcess = (_name:string)=>{};
   const vault = {
     getFileByPath:(key:string)=>files.get(key) ?? null,
     getAbstractFileByPath:(key:string)=>files.get(key) ?? null,
     read:async (file:File)=>file.text,
+    process:async (file:File,change:(text:string)=>string)=>{
+      beforeProcess(file.path);
+      file.text=change(file.text);
+      writes.push(file.path);
+      return file.text;
+    },
     create:async (key:string,text:string)=>{
       beforeCreate(key);
       if (files.has(key)) throw new Error('File already exists.');
@@ -63,6 +73,14 @@ function setup() {
   const panes: Leaf[] = [];
   const app={
     vault,
+    metadataCache:{
+      getFirstLinkpathDest:(link:string,from:string)=>files.get(link+'.md') ??
+        files.get(from.slice(0,from.lastIndexOf('/')+1)+link+'.md') ?? null,
+      getFileCache:(file:File)=>({links:Array.from(file.text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g),match=>({
+        original:match[0], link:match[1],
+        position:{start:{offset:match.index},end:{offset:match.index+match[0].length}},
+      }))}),
+    },
     loadLocalStorage:(key:string)=>structuredClone(local.get(key)),
     saveLocalStorage:(key:string,value:unknown)=>local.set(key,structuredClone(value)),
     workspace:{
@@ -93,15 +111,17 @@ function setup() {
     folder.children.splice(folder.children.indexOf(file),1);
     notes.delete(key);
   };
-  return {app,files,created,local,put,source,reader,panes,notes,rename,remove,
+  return {app,files,created,writes,local,put,source,reader,panes,notes,rename,remove,
     interceptCreate:(hook:typeof beforeCreate)=>beforeCreate=hook,
+    interceptProcess:(hook:typeof beforeProcess)=>beforeProcess=hook,
     interceptSave:(hook:typeof beforeSave)=>beforeSave=hook};
 }
 
 test('reading alone is read-only, double-click creates one editable sibling, and native saves survive reopening',async()=>{
-  const {app,notes,reader,created,source,files,local,panes}=setup();
+  const {app,notes,reader,created,writes,source,files,local,panes}=setup();
   assert.equal(notes.label(path),'新建阅读笔记');
   assert.equal(created.length,0);
+  assert.deepEqual(writes,[]);
   assert.equal(local.size,0);
   await Promise.all([notes.toggle(path,reader),notes.toggle(path,reader)]);
   assert.deepEqual(created,[expected]);
@@ -122,7 +142,10 @@ test('reading alone is read-only, double-click creates one editable sibling, and
   await restarted.toggle(path,reader);
   assert.equal(panes[1].view.value,files.get(expected)?.text);
   assert.match(panes[1].view.value,/A private note\.$/);
-  assert.equal(source.text,'Original essay.');
+  assert.match(source.text,/\[\[Reading\/Essay - 阅读笔记\|阅读笔记\]\]\n\nOriginal essay\.$/);
+  assert.match(pane.view.value,/\[\[Reading\/Essay\|返回原文\]\]/);
+  assert.equal(readingLinkRanges(source.text)[0].id,readingLinkRanges(pane.view.value)[0].id);
+  assert.deepEqual(writes,[path]);
   assert.doesNotMatch(JSON.stringify([...local]),/A private note|Original essay/);
   assert.deepEqual(created,[expected]);
 });
@@ -244,4 +267,141 @@ test('a changed article during the asynchronous lookup aborts before creation; l
   const restored=new ReadingNotes(app);
   await assert.rejects(restored.toggle(created[0],reader),/原文/);
   assert.equal(created.length,1);
+});
+
+async function legacy() {
+  const state=setup();
+  const id='b'.repeat(32);
+  const marker=`<!-- note-digest:reading-note:v1 ${id} ${await digestText(path)} -->`;
+  const note=state.put(expected,marker+'\n\nMy words.');
+  return {...state,note,marker,id};
+}
+
+test('opening a legacy pair is read-only until repair, which preserves YAML, line endings, and personal text',async()=>{
+  const {notes,source,reader,marker,note,created,writes}=await legacy();
+  const yaml='\uFEFF---\r\ntitle: Test\r\n---\r\n';
+  source.text=yaml+'\r\nOriginal essay.';
+  note.text=marker+'\r\n\r\nMy words.';
+  await notes.toggle(path,reader);
+  await notes.toggle(path,reader);
+  assert.deepEqual([created,writes],[[],[]]);
+  await Promise.all([notes.ensureLinks(path),notes.ensureLinks(path)]);
+  await notes.ensureLinks(path);
+  assert.deepEqual(writes,[expected,path]);
+  assert.ok(source.text.startsWith(yaml));
+  assert.ok(source.text.endsWith('\r\nOriginal essay.'));
+  assert.ok(note.text.startsWith(marker));
+  assert.ok(note.text.endsWith('\r\nMy words.'));
+  assert.ok(!/(?<!\r)\n/.test(source.text+note.text));
+  assert.equal(readingLinkRanges(source.text)[0].target,expected.slice(0,-3));
+  assert.equal(readingLinkRanges(note.text)[0].target,path.slice(0,-3));
+});
+
+test('repair uses a matching manual wikilink without duplicating it or adopting an unmarked sibling',async()=>{
+  const {notes,source,note,writes,files}=await legacy();
+  source.text='[[Essay - 阅读笔记|Open my thoughts]]\n\nOriginal essay.';
+  await notes.ensureLinks(path);
+  assert.equal(source.text,'[[Essay - 阅读笔记|Open my thoughts]]\n\nOriginal essay.');
+  assert.match(note.text,/返回原文/);
+  assert.deepEqual(writes,[expected]);
+  await assert.rejects(notes.ensureLinks(other),/没有找到/);
+  note.text='Handmade content';
+  await assert.rejects(notes.ensureLinks(path),/关联标记/);
+  assert.equal(files.get(expected)?.text,'Handmade content');
+  assert.deepEqual(writes,[expected]);
+});
+
+test('failed first link leaves the new note intact and retry completes only the missing side',async()=>{
+  const {notes,reader,source,files,created,writes,interceptProcess}=setup();
+  interceptProcess(name=>{assert.equal(name,path);source.text+=' New line.';});
+  await assert.rejects(notes.toggle(path,reader),/已新建并保留/);
+  assert.equal(source.text,'Original essay. New line.');
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(created,[expected]);
+  const note=files.get(expected)!;
+  assert.match(note.text,/返回原文/);
+  interceptProcess(()=>{});
+  await notes.toggle(path,reader);
+  assert.deepEqual(writes,[]);
+  await notes.ensureLinks(path);
+  assert.deepEqual(writes,[path]);
+  assert.equal(readingLinkRanges(note.text).length,1);
+  assert.ok(source.text.endsWith('Original essay. New line.'));
+});
+
+test('repair rejects an unsaved editor, late external edits, and broken or conflicting links',async()=>{
+  const {notes,reader,source,note,writes,panes,interceptProcess}=await legacy();
+  await notes.toggle(path,reader);
+  panes[0].view.value+=' Unsaved draft.';
+  await assert.rejects(notes.ensureLinks(path),/未同步/);
+  assert.deepEqual(writes,[]);
+  await notes.toggle(path,reader);
+  interceptProcess(name=>{if(name===path) source.text+=' Outside edit.';});
+  await assert.rejects(notes.ensureLinks(path),/已添加「返回原文」/);
+  assert.equal(source.text,'Original essay. Outside edit.');
+  assert.ok(note.text.endsWith('My words. Unsaved draft.'));
+  interceptProcess(()=>{});
+  await notes.ensureLinks(path);
+  assert.deepEqual(writes,[expected,path]);
+  note.text=note.text.replace('Reading/Essay|','Reading/Other|');
+  await assert.rejects(notes.ensureLinks(path),/关联不符/);
+  source.text=source.text.replace('阅读笔记]]','Removed');
+  await assert.rejects(notes.ensureLinks(path),/损坏/);
+  assert.deepEqual(writes,[expected,path]);
+});
+
+test('synced wikilinks re-identify a moved pair without a local index and never adopt a mismatched copy',async()=>{
+  const {app,notes,reader,source,local,rename,files,created,writes}=setup();
+  await notes.toggle(path,reader);
+  await notes.toggle(path,reader);
+  rename(path,'Reading/New.md');
+  rename(expected,'Other/Journal.md');
+  const note=files.get('Other/Journal.md')!;
+  source.text=source.text.replace('Reading/Essay - 阅读笔记|','Other/Journal|');
+  note.text=note.text.replace('Reading/Essay|','Reading/New|');
+  local.clear();
+  const restored=new ReadingNotes(app);
+  await restored.toggle(source.path,reader);
+  assert.equal(restored.sourceFor(note.path),source.path);
+  assert.deepEqual(writes,[path]);
+  await restored.toggle(source.path,reader);
+  local.clear();
+  note.text=note.text.replace(/reading-note:v1 [a-z0-9]+/,'reading-note:v1 '+ 'a'.repeat(32));
+  await assert.rejects(new ReadingNotes(app).toggle(source.path,reader),/无法核对/);
+  assert.deepEqual(created,[expected]);
+  assert.deepEqual(writes,[path]);
+});
+
+test('a source with unclosed YAML or a missing linked note never receives an extra file',async()=>{
+  const {app,notes,reader,source,created,writes,local,remove}=setup();
+  source.text='---\ntitle: Test\n';
+  await assert.rejects(notes.toggle(path,reader),/属性区/);
+  assert.deepEqual(created,[]);
+  source.text='Essay.';
+  await notes.toggle(path,reader);
+  await notes.toggle(path,reader);
+  remove(expected);
+  local.clear();
+  await assert.rejects(new ReadingNotes(app).toggle(path,reader),/无法核对/);
+  assert.deepEqual(created,[expected]);
+  assert.deepEqual(writes,[path]);
+});
+
+test('source replacement during identity checks does not modify the existing note or restore an unrelated association',async()=>{
+  const {app,source,notes,note,reader,writes,created}=await legacy();
+  await notes.toggle(path,reader);
+  await notes.toggle(path,reader);
+  const read=app.vault.read;
+  app.vault.read=async file=>{
+    if (file.path===expected) source.text='Replaced.';
+    return read(file);
+  };
+  const unchanged=note.text;
+  await assert.rejects(notes.ensureLinks(path),/已有变化/);
+  assert.equal(note.text,unchanged);
+  assert.deepEqual(writes,[]);
+  app.vault.read=read;
+  source.text='<!-- note-digest:reading-link:v1 '+'a'.repeat(32)+' -->\n\n[[Reading/Other|阅读笔记]]\n\nReplaced.';
+  await assert.rejects(notes.toggle(path,reader),/本机关联不符/);
+  assert.deepEqual(created,[]);
 });

@@ -1,4 +1,4 @@
-import { articleBody, articleStart, beforeLearningSection, frontmatterEnd, paragraphRanges, readingProjection, savedSummaryRanges, SUMMARY_CALLOUT, SUMMARY_START, SUMMARY_END } from './anchors';
+import { articleBody, articleStart, beforeLearningSection, frontmatterEnd, paragraphRanges, readingHeaderRanges, readingProjection, savedSummaryRanges, SUMMARY_CALLOUT, SUMMARY_START, SUMMARY_END } from './anchors';
 import { escapeMarkdown, rebaseSelectionAfterInsertion, type SelectionSnapshot, type SidebarSelection, type InsertionReceipt } from './core';
 import { parseMarkdown, proseText } from './markdown-source';
 import type { ArticleProfile } from './article-profile';
@@ -246,8 +246,8 @@ export function readerTextShift(previous: string, current: string): number | und
   if (frontmatterEnd(current) !== header || previous.slice(0,header) !== current.slice(0,header)) return;
   const from = articleStart(previous), to = articleStart(current);
   if (from >= previous.length || previous.slice(from) !== current.slice(to)) return;
-  if (!savedSummaryRanges(previous).some(row=>row.end<=from) &&
-      !savedSummaryRanges(current).some(row=>row.end<=to)) return;
+  if (!readingHeaderRanges(previous).some(row=>row.end<=from) &&
+      !readingHeaderRanges(current).some(row=>row.end<=to)) return;
   return to - from;
 }
 
