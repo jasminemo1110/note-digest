@@ -23,20 +23,57 @@ export function markdownBody(source: string): Root {
   return parseMarkdown(body);
 }
 
-/** Readable text from a local Markdown span, keeping labels and excluding media markup. */
-export function proseText(source: string): string {
-  function read(node: Nodes): string {
+/** Use the same separators for reader display and for locating the exact selected occurrence. */
+function renderProse(source: string, visit?: (node: Text, offset: number) => void): string {
+  function read(node: Nodes, offset: number): string {
+    if (node.type === 'text') visit?.(node,offset);
     if (node.type === 'break') return '\n';
     if (node.type === 'html') return '';
     if (node.type === 'image' || node.type === 'imageReference') return node.alt ?? '';
     if ('value' in node) return typeof node.value === 'string' ? node.value : '';
     if ('children' in node) {
       const separator = ['root', 'list', 'listItem', 'blockquote', 'table', 'tableRow'].includes(node.type) ? '\n' : '';
-      return node.children.map(read).filter(Boolean).join(separator);
+      let result = '';
+      for (const child of node.children) {
+        const prefix = result ? separator : '';
+        const part = read(child, offset + result.length + prefix.length);
+        if (part) result += prefix + part;
+      }
+      return result;
     }
     return '';
   }
-  return read(parseMarkdown(source)).trim();
+  return read(parseMarkdown(source),0);
+}
+
+/** Readable text from a local Markdown span, keeping labels and excluding media markup. */
+export function proseText(source: string): string {
+  return renderProse(source).trim();
+}
+
+/** Only contiguous text in the verified reader paragraph can anchor a collection. */
+export function mapProseRange(source: string, paragraph: string, offset: number, text: string): SourceRange | undefined {
+  if (!Number.isInteger(offset) || offset < 0 || !text.trim() || paragraph.slice(offset,offset+text.length) !== text) return;
+  const spans: {node:Text; start:number}[] = [];
+  const rendered = renderProse(source,(node,start) => spans.push({node,start}));
+  if (rendered.trim() !== paragraph) return;
+  const point = offset + rendered.length - rendered.trimStart().length;
+  const span = spans.find(({node,start}) => start <= point && point + text.length <= start + node.value.length);
+  if (!span) return;
+  const local = point - span.start;
+  const {start,end} = range(span.node);
+  const raw = source.slice(start,end);
+  const value = span.node.value;
+  // With entities, escapes or multiline block prefixes, require an unchanged edge
+  // through the selection. Matching the selected word alone can pick an earlier copy.
+  const prefix = value.slice(0,local + text.length);
+  if (raw === value || (!/[&\\\r\n]/.test(prefix) && raw.startsWith(prefix))) {
+    return {start:start + local, end:start + local + text.length};
+  }
+  const suffix = value.slice(local);
+  if (!/[&;\\\r\n]/.test(suffix) && raw.endsWith(suffix)) {
+    return {start:end - suffix.length, end:end - suffix.length + text.length};
+  }
 }
 
 function range(node: Nodes): SourceRange {

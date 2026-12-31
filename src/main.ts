@@ -23,7 +23,7 @@ import { articleForReading, rememberArticleInline, restoreOverview } from './art
 import { reviewArticleScope } from './article-scope-dialog';
 import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
-import { readArticleLocally, type ArticleReading } from './article-reader';
+import { currentReaderLookup, readArticleLocally, type ArticleReading } from './article-reader';
 import { ReadingNotes, isReadingNoteText } from './reading-notes';
 import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
 import { TranslationLibrary } from './translation-library';
@@ -39,6 +39,7 @@ type CodeMirrorEditor = Editor & {cm?: {posAtDOM(node: Node, offset?: number): n
 type SelectionAction = {label: string; activate: () => void};
 type ResultNavigation = 'new' | {view: DigestView; region: HTMLElement};
 type SelectionRead<T extends DigestSelection = DigestSelection> = {selection: T; navigation?: ResultNavigation};
+type PanelSelection = SelectionRead<SidebarSelection | SelectionSnapshot>;
 
 export default class NoteDigestPlugin extends Plugin {
   collection!: CollectionStore;
@@ -1055,7 +1056,10 @@ export default class NoteDigestPlugin extends Plugin {
   async summarizeSelection(fallback?: DigestSelection): Promise<void> {
     try {
       const {selection, navigation} = await this.latestSelection(fallback?.originalSelection ?? fallback);
-      await this.showDigest(selection, false, undefined, navigation);
+      // A reader lookup is linked for collection only. Keep selected summaries scoped to visible text.
+      const excerpt: DigestSelection = 'source' in selection && selection.fromReader ?
+        {sidebar:true,text:selection.text,context:selection.context,contextOffset:selection.contextOffset ?? 0} : selection;
+      await this.showDigest(excerpt, false, undefined, navigation);
     }
     catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }
@@ -1333,10 +1337,10 @@ export default class NoteDigestPlugin extends Plugin {
     if (receipt) this.translationLibrary.rebaseOverview(receipt);
     return {article: receipt ? rebaseAfterOverview(article, receipt) : article, receipt};
   }
-  private readSidebarSelection(selection: Selection | null, includeContext = true): SelectionRead<SidebarSelection> | undefined {
+  private readSidebarSelection(selection: Selection | null, includeContext = true): PanelSelection | undefined {
     if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
     const {workspace} = this.app;
-    let selected: SelectionRead<SidebarSelection> | undefined;
+    let selected: PanelSelection | undefined;
     workspace.iterateAllLeaves(leaf => {
       const {view} = leaf;
       const root = leaf.getRoot();
@@ -1487,7 +1491,8 @@ export default class NoteDigestPlugin extends Plugin {
           captured.originalSelection?.end === fallback.originalSelection?.end) return {selection:fallback};
       return {selection:captured, navigation:'new'};
     }
-    if (fallback && ('sidebar' in fallback || fallback.path === this.app.workspace.getActiveFile()?.path)) {
+    if (fallback && ('sidebar' in fallback || fallback.path === ('source' in fallback && fallback.fromReader
+      ? this.currentSourceFile() : this.app.workspace.getActiveFile())?.path)) {
       return {selection:forLookup ? normalizeWordLookup(fallback) : fallback};
     }
     throw new Error('请先在原文中划选英文。');
@@ -1503,7 +1508,7 @@ export default class NoteDigestPlugin extends Plugin {
       await this.run(selection, action, false, navigation);
     } catch (error) { new Notice(error instanceof Error ? error.message : '无法读取选区。'); }
   }
-  private async capture(action: 'digest' | 'quote' = 'digest', sidebar?: SelectionRead<SidebarSelection>): Promise<void> {
+  private async capture(action: 'digest' | 'quote' = 'digest', sidebar?: PanelSelection): Promise<void> {
     if (action === 'quote' && this.quoteBusy) return;
     if (action === 'quote') this.quoteBusy = true;
     try {
@@ -1539,11 +1544,15 @@ export default class NoteDigestPlugin extends Plugin {
     const panel = await this.resultPanel(navigation);
     if (generation !== this.generation || this.stopped || !this.prepareResult(panel, navigation)) return;
     try {
+      if ('source' in selection && selection.fromReader) {
+        selection = currentReaderLookup(selection,await this.storage.read(selection.path));
+        if (generation !== this.generation || this.stopped) return;
+      }
       const article = 'source' in selection ? selection : undefined;
       if ('pdf' in selection) this.checkPdfSource(selection);
       const file = article ? this.app.vault.getFileByPath(article.path) : null;
       if (article) this.assertArticleText(article.source);
-      if (article && (!file || await this.app.vault.read(file) !== article.source)) throw new Error('原文已修改，请重新选择。');
+      if (article && (!file || (!article.fromReader && await this.app.vault.read(file) !== article.source))) throw new Error('原文已修改，请重新选择。');
       if (generation !== this.generation) return;
       const key = this.secretName ? this.app.secretStorage.getSecret(this.secretName) : null;
       const options = {cache: this.resultCache, regenerate, onRequest: () => {

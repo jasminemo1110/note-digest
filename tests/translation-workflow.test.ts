@@ -2,9 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {build} from 'esbuild';
+import {JSDOM} from 'jsdom';
 import {ResultCache} from '../src/result-cache';
 import {snapshot} from '../src/core';
-import {savedSummaryRanges} from '../src/anchors';
+import {LEARNING_BOUNDARY, LEARNING_HEADING, savedSummaryRanges} from '../src/anchors';
 import {articleMaterialMarkdown, MATERIAL_LABELS} from '../src/article-material';
 import {articleTranslationFinished, planArticleTranslation, type ArticleTranslation} from '../src/article-translation';
 import {cachedArticleOverview, summarizeArticle, type Transport} from '../src/provider';
@@ -18,6 +19,7 @@ const path = 'a.md';
 function workflow() {
   const file = {extension:'md',path};
   const requests: string[][] = [];
+  const lookups: unknown[] = [];
   const notices: string[] = [];
   const guides: {article?:ArticleSummary; status?:string; busy?:boolean; expanded?:boolean}[] = [];
   const plans: ArticleSummary[] = [];
@@ -35,6 +37,11 @@ function workflow() {
       assert.equal(messages.length,2);
       const payload = JSON.parse(messages[1].content);
       const respond=(result:unknown)=>({status:200,json:{choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]}});
+      if (payload.selected) {
+        lookups.push(payload);
+        return respond({translation:'读这段',headword:null,pronunciation:null,meaning:'在这里指读这段文字',
+          usage:'祈使句',example:'Read this. 读这段。',assessment:{status:'natural',explanation:'表达自然',correction:null}});
+      }
       if (payload.section) {
         excerpts.push(payload.section);
         return respond({title:'选区',summary:'选区概览'});
@@ -70,7 +77,7 @@ function workflow() {
     renderSectionTranslation:(_:unknown,_index:number,_scroll:number,rows:{translation:string}[])=>
       sections.push(rows.map(row=>row.translation)),
     renderArticleTranslation:(state:ArticleTranslation,status?:string,busy?:boolean)=>output.push({state,status,busy})});
-  return {plugin,doc,requests,notices,output,guides,plans,reads,excerpts,sections,MarkdownView:obsidian.MarkdownView,Reader:mod.exports.TranslationReader};
+  return {plugin,doc,requests,lookups,notices,output,guides,plans,reads,excerpts,sections,MarkdownView:obsidian.MarkdownView,Reader:mod.exports.TranslationReader};
 }
 
 test('full and long-selection toolbar actions call translation directly without a summary or a write', async () => {
@@ -602,6 +609,50 @@ function readingSession() {
   });
   return {...base,workspace,presentations,reader,original,tab,note,noteFile,noteCalls,sources,secrets};
 }
+
+test('Digest and the study toolbar keep the reader source local, even with a companion editor and after a save',async t=>{
+  const {plugin,reader,workspace,tab,doc,lookups,reads,notices,sources,secrets,presentations}=readingSession();
+  await plugin.openCurrentReader();
+  const {window}=new JSDOM('<main><p class="note-digest-reader-original">Read this.</p></main>');
+  const {document}=window;
+  Object.defineProperty(globalThis,'window',{configurable:true,value:window});
+  t.after(()=>{Reflect.deleteProperty(globalThis,'window');window.close();});
+  const paragraph=document.querySelector('p')!;
+  reader.scroll=document.querySelector('main');
+  reader.originals=new WeakMap([[paragraph,presentations[0].rows[1]]]);
+  workspace.iterateAllLeaves=(callback:Function)=>callback({...tab,getRoot:()=>({})});
+  workspace.getActiveViewOfType=()=>null;
+  plugin.app.vault.read=async(file:unknown)=>{assert.equal(file,doc.file);return doc.source;};
+  const rendered:any[][]=[];
+  plugin.openPanel=async()=>({clearResultHistory:()=>{},render:(...items:any[])=>rendered.push(items)});
+  const range=document.createRange();
+  range.setStart(paragraph.firstChild!,0);
+  range.setEnd(paragraph.firstChild!,9);
+  window.getSelection()!.addRange(range);
+  await plugin.capture();
+  const [lookup,translation]=rendered.at(-1)!;
+  assert.equal(lookup.path,path);
+  assert.equal(lookup.start,source.indexOf('Read this'));
+  assert.equal(translation.translation,'读这段');
+  assert.equal(lookup.fromReader,true);
+  window.getSelection()!.removeAllRanges();
+  doc.source+='\n\n'+LEARNING_HEADING+LEARNING_BOUNDARY+'Sensitive card';
+  await plugin.runSelectionAction('explain',lookup);
+  const [rechecked,result]=rendered.at(-1)!;
+  assert.equal(rechecked.source,doc.source);
+  assert.equal(result.usage,'祈使句');
+  const input={selected:'Read this',context:'Read this.',selectionOffset:0};
+  assert.deepEqual(lookups,[input,{...input,selectedContext:{before:'',after:'.'}}]);
+  assert.ok(sources.every(item=>item===path));
+  assert.deepEqual([reads,notices,doc.writes],[[],[],0]);
+  const count=secrets.length;
+  doc.source+=' more cards';
+  doc.source=doc.source.replace('Then this','Edited text');
+  await plugin.run(lookup,'translate',true);
+  assert.match(rendered.at(-1)![2],/原文已修改/);
+  assert.equal(lookups.length,2);
+  assert.equal(secrets.length,count);
+});
 
 test('open an untranslated article locally, then translate directly in place without a pre-read, note or file write',async()=>{
   const {plugin,reader,requests,reads,doc,notices,presentations,workspace,tab,noteCalls,secrets,sources}=readingSession();

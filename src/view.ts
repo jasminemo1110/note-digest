@@ -325,7 +325,7 @@ export class DigestView extends ItemView {
         bilingual.createEl('p',{text:paragraph.source,cls:'note-digest-original'});
         bilingual.createEl('p',{text:paragraph.translation,cls:'note-digest-result'});
         this.claudianContexts.set(bilingual, {source:result.paragraphs ? paragraph.source : this.sourceContext(selection)});
-        if (!article) continue;
+        if (!article || article.fromReader) continue;
         const insertRange = 'start' in paragraph ? {...article,text:paragraph.source,start:paragraph.start,end:paragraph.end} : article;
         this.renderInsertButtons(pair,insertRange,paragraph.translation,revision,receipt=>{
           const updated=rebaseSelectionAfterInsertion(article,receipt);
@@ -391,7 +391,7 @@ export class DigestView extends ItemView {
     const original = lookup.createEl('h3', {text:word, cls:'note-digest-original'});
     this.claudianContexts.set(original, context);
     let target: SelectionSnapshot | undefined;
-    if ('source' in selection) {
+    if ('source' in selection && !selection.fromReader) {
       const raw = selection.source.slice(selection.start, selection.end);
       if (raw.trim() === word) {
         const start = selection.start + raw.length - raw.trimStart().length;
@@ -1081,6 +1081,7 @@ export class DigestView extends ItemView {
     el.createEl('h3',{text:'收藏到学习笔记'});
     let target: HTMLSelectElement | undefined;
     if ('source' in selection) {
+      if (selection.fromReader) el.createEl('p',{text:`原文 · ${selection.path.split('/').at(-1)}`,cls:'note-digest-muted'});
       const targetLabel=el.createEl('label',{text:'保存位置 '});
       target=targetLabel.createEl('select',{attr:{'aria-label':'收藏保存位置'}});
       if (located) {

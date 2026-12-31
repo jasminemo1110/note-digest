@@ -1,4 +1,6 @@
-import { articleTranslationParagraphs, planArticleSummary, type ArticlePart, type ArticleSummary } from './article-summary';
+import { articleStart } from './anchors';
+import { articleTranslationParagraphs, planArticleSummary, readerTextShift, type ArticlePart, type ArticleSummary } from './article-summary';
+import { canCollectSelection, type SelectionSnapshot } from './core';
 import { articleTranslationFinished, localBatchRows, planArticleTranslation, selectTranslationVolume,
   type ArticleTranslation } from './article-translation';
 import { cachedArticleParagraphs, translationContext } from './provider';
@@ -13,6 +15,27 @@ export interface ArticleReading {
   rows: ParagraphTranslation[];
   complete?: TranslationSource;
   completedVolumes?: ArticleTranslation[];
+}
+
+/** A collection can append a learning section while the reader is still open.
+ * Recheck both the article and the selected occurrence against the latest saved file. */
+export function currentReaderLookup(lookup:SelectionSnapshot, current:string|null):SelectionSnapshot {
+  if (current === lookup.source) return lookup;
+  const shift = current === null ? undefined : readerTextShift(lookup.source,current);
+  if (current === null || shift === undefined) throw new Error('原文已修改或移动，请重新打开阅读页后划选。');
+  const update = (selection:SelectionSnapshot):SelectionSnapshot => {
+    const fresh = {...selection, source:current};
+    if (!fresh.readOnly) {
+      fresh.start += shift;
+      fresh.end += shift;
+      if (fresh.start < articleStart(current) || !canCollectSelection(fresh)) {
+        throw new Error('无法确认原文位置，请重新打开阅读页后划选。');
+      }
+    }
+    if (selection.originalSelection) fresh.originalSelection = update(selection.originalSelection);
+    return fresh;
+  };
+  return update(lookup);
 }
 
 type Section = ReturnType<typeof articleTranslationParagraphs>;

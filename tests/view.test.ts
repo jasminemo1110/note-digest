@@ -955,7 +955,8 @@ test('reader switches the same pairs among three modes, isolates English lookups
   range.setEnd(first.firstChild!,8);
   const selected=document.getSelection()!;
   selected.addRange(range);
-  assert.deepEqual(reader.selectedEnglish(selected,true),{sidebar:true,text:'simple',context:'A simple paragraph.',contextOffset:2});
+  assert.deepEqual(reader.selectedEnglish(selected,true),{fromReader:true,text:'simple',context:'A simple paragraph.',contextOffset:2,
+    source:state.article.source,path:state.article.path,start:2,end:8});
   button('上下对照').click();
   assert.equal(root.dataset.mode,'stacked');
   assert.equal(button('上下对照').getAttribute('aria-pressed'),'true');
@@ -977,6 +978,42 @@ test('reader switches the same pairs among three modes, isolates English lookups
   assert.match(root.querySelector('.note-digest-reader-status')!.textContent!,/原文有变化/);
   await reader.onClose();
   assert.equal(root.children.length,0);
+});
+
+test('the reader offers the ordinary learning destinations for translations and explanations without inline writes',async()=>{
+  const {reader,document,button,state,rows,calls,view}=readerFixture();
+  await reader.onOpen();
+  reader.present(state,rows);
+  const node=document.querySelector('.note-digest-reader-original')!.firstChild!;
+  const select=(end:number)=>{
+    const range=document.createRange();
+    range.setStart(node,2); range.setEnd(node,end);
+    const live=document.getSelection()!;
+    live.removeAllRanges(); live.addRange(range);
+    return reader.selectedEnglish(live,true);
+  };
+  for (const [mode,end,category,destination] of [
+    ['translate',8,'quote','source'],['explain',8,'word','both'],['explain',18,'expression','note'],
+  ] as const) {
+    const selection=select(end);
+    const result=mode==='translate'?{translation:'简单'}:explained;
+    view.render(selection,result,'',mode);
+    const target=document.querySelector<HTMLSelectElement>('[aria-label="收藏保存位置"]')!;
+    assert.deepEqual(Array.from(target.options,o=>o.value),['both','source','note']);
+    assert.match(view.contentEl.textContent,/原文 · Article\.md/);
+    assert.equal(target.value,'both');
+    assert.equal(document.querySelector<HTMLSelectElement>('[aria-label="收藏分类"]')!.value,category);
+    assert.doesNotMatch(view.contentEl.textContent,/临时选区|在选区后加括号|无法确认选区/);
+    assert.equal(calls.length,0);
+    target.value=destination;
+    await button('保存').onclick!(new (domEvent(document))('click') as any);
+    assert.deepEqual(calls.pop(),['collect',selection,result,category,destination]);
+  }
+  view.render({...select(8),readOnly:true,start:-1,end:-1},explained,'','explain');
+  const target=document.querySelector<HTMLSelectElement>('[aria-label="收藏保存位置"]')!;
+  assert.deepEqual(Array.from(target.options,o=>o.value),['note']);
+  assert.match(view.contentEl.textContent,/无法确认选区/);
+  assert.equal(calls.length,0);
 });
 
 test('reader changes layout around the first visible pair and can still switch to columns in a small pane',async()=>{

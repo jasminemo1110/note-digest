@@ -1,4 +1,4 @@
-import { articleBody, articleStart, frontmatterEnd, paragraphRanges, readingProjection, savedSummaryRanges, SUMMARY_CALLOUT, SUMMARY_START, SUMMARY_END } from './anchors';
+import { articleBody, articleStart, beforeLearningSection, frontmatterEnd, paragraphRanges, readingProjection, savedSummaryRanges, SUMMARY_CALLOUT, SUMMARY_START, SUMMARY_END } from './anchors';
 import { escapeMarkdown, rebaseSelectionAfterInsertion, type SelectionSnapshot, type SidebarSelection, type InsertionReceipt } from './core';
 import { parseMarkdown, proseText } from './markdown-source';
 import type { ArticleProfile } from './article-profile';
@@ -223,20 +223,31 @@ export function articleFileSource(article: ArticleSummary): string | undefined {
   if ('path' in article.selection) return article.selection.source;
 }
 
-/** A reader can follow a change confined to recognized leading summary blocks.
- * Navigation and export only. Never use this to authorize writes at an old offset. */
+/** Reader positions survive a generated learning tail and complete leading summary blocks.
+ * A write still needs a new snapshot with its own verified range. */
 export function readerSourceShift(article:ArticleSummary, current:string|null):number|undefined {
   const previous = articleFileSource(article);
   if (previous === undefined || current === null) return;
   if (previous === current) return 0;
   if (!articlePartIsLocated(article)) return;
+  const shift = readerTextShift(previous,current);
+  if (shift !== undefined) {
+    const from = articleStart(previous);
+    if (article.parts.some(part=>part.start < from) || article.omitted?.some(part=>part.start < from)) return;
+  }
+  return shift;
+}
+
+export function readerTextShift(previous: string, current: string): number | undefined {
+  previous = beforeLearningSection(previous);
+  current = beforeLearningSection(current);
+  if (previous === current) return 0;
   const header = frontmatterEnd(previous);
   if (frontmatterEnd(current) !== header || previous.slice(0,header) !== current.slice(0,header)) return;
   const from = articleStart(previous), to = articleStart(current);
   if (from >= previous.length || previous.slice(from) !== current.slice(to)) return;
   if (!savedSummaryRanges(previous).some(row=>row.end<=from) &&
       !savedSummaryRanges(current).some(row=>row.end<=to)) return;
-  if (article.parts.some(part=>part.start < from) || article.omitted?.some(part=>part.start < from)) return;
   return to - from;
 }
 

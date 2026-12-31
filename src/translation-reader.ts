@@ -3,8 +3,10 @@ import type NoteDigestPlugin from './main';
 import type { TranslationSource } from './translation-export';
 import type { ArticleTranslation } from './article-translation';
 import type { ArticleReading } from './article-reader';
-import { articlePartIsLocated, readerSourceShift, type ArticleSummary } from './article-summary';
-import type { ParagraphTranslation } from './reading-layout';
+import { articlePartIsLocated, readerSourceShift, sectionSource, type ArticleSummary } from './article-summary';
+import { isLongSelection, type ParagraphTranslation } from './reading-layout';
+import { canCollectSelection, type SelectionSnapshot, type SidebarSelection } from './core';
+import { mapProseRange } from './markdown-source';
 import { sidebarSelection } from './reading-actions';
 
 export const READER_TYPE = 'note-digest-reader';
@@ -46,6 +48,7 @@ export class TranslationReader extends ItemView {
   private notes?: HTMLButtonElement;
   private revision = 0;
   private buttons = new Map<ReaderMode,HTMLButtonElement>();
+  private originals = new WeakMap<HTMLElement,ParagraphTranslation>();
   constructor(leaf: WorkspaceLeaf, private plugin: NoteDigestPlugin) { super(leaf); }
   get article(): ArticleSummary | undefined { return this.displayed; }
   get completedArticle(): ArticleTranslation | undefined {
@@ -89,13 +92,36 @@ export class TranslationReader extends ItemView {
   }
 
   /** Query only an English paragraph. Adjacent Chinese and controls are outside its selection context. */
-  selectedEnglish(selection: Selection, includeContext: boolean) {
+  selectedEnglish(selection: Selection, includeContext: boolean): SidebarSelection | SelectionSnapshot | undefined {
     if (!this.scroll || !selection.rangeCount || selection.isCollapsed) return;
     const {startContainer} = selection.getRangeAt(0);
     const element = startContainer.nodeType === 1 ? startContainer as Element : startContainer.parentElement;
     const paragraph = element?.closest<HTMLElement>('.note-digest-reader-original');
     if (!paragraph || paragraph.hidden || !this.scroll.contains(paragraph)) return;
-    return sidebarSelection(selection, paragraph, includeContext);
+    const lookup = sidebarSelection(selection, paragraph, includeContext);
+    const article = this.displayed;
+    const row = this.originals.get(paragraph);
+    if (!lookup || !includeContext || !article?.path || !row || !articlePartIsLocated(article) ||
+        isLongSelection(lookup.text)) return lookup;
+
+    // Context can be truncated to 1,200 characters. Locate the occurrence from the actual
+    // DOM range and the original row, never from a search of the context or whole file.
+    const range = selection.getRangeAt(0);
+    const prefix = range.cloneRange();
+    prefix.selectNodeContents(paragraph);
+    prefix.setEnd(range.startContainer,range.startOffset);
+    const offset = prefix.toString().length;
+    const {text,context,contextOffset} = lookup;
+    if (paragraph.textContent !== row.source || row.source.slice(offset,offset+text.length) !== text) return;
+    const result: SelectionSnapshot = {fromReader:true, path:article.path, source:article.source,
+      text, context:context || text, contextOffset, start:-1, end:-1};
+    const projection = sectionSource(article,row);
+    const span = mapProseRange(projection.text,row.source,offset,text);
+    if (span) {
+      const located = {...result, start:projection.sourceOffset(span.start,'start'), end:projection.sourceOffset(span.end,'end')};
+      if (canCollectSelection(located)) return located;
+    }
+    return {...result, readOnly:true};
   }
 
   present(target: TranslationSource, rows: ParagraphTranslation[]): void {
@@ -166,7 +192,8 @@ export class TranslationReader extends ItemView {
       pair.dataset.index = String(index);
       pair.dataset.start = String(start);
       if (offset !== undefined && start <= offset && offset < end) anchored = pair;
-      pair.createEl('p',{cls:'note-digest-reader-original',text:source,attr:{lang:'en'}});
+      const original = pair.createEl('p',{cls:'note-digest-reader-original',text:source,attr:{lang:'en'}});
+      this.originals.set(original,rows[index]);
       if (translation.trim()) {
         pair.createEl('p',{cls:'note-digest-reader-translation',text:translation,attr:{lang:'zh-CN'}});
       } else if (translated) {

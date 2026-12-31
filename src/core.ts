@@ -4,6 +4,8 @@ export type SourceLanguage = 'en' | 'ja';
 export type Action = 'translate' | 'explain' | 'summarize';
 export interface SelectionSnapshot {
   path: string; source: string; text: string; start: number; end: number; context: string; readOnly?: true;
+  /** A reader lookup can be collected, but does not offer inline edits to the article. */
+  fromReader?: true;
   contextOffset?: number;
   originalSelection?: SelectionSnapshot;
 }

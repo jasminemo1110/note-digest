@@ -2,9 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {build} from 'esbuild';
-import {articleTranslationParagraphs, overviewInsertion, planArticleSummary, rebaseAfterOverview} from '../src/article-summary';
+import {articleTranslationParagraphs, overviewInsertion, planArticleSummary, readerSourceShift, rebaseAfterOverview} from '../src/article-summary';
 import {planArticleTranslation, selectTranslationVolume} from '../src/article-translation';
-import {snapshot} from '../src/core';
+import {canCollectSelection, normalizeWordLookup, snapshot} from '../src/core';
+import {currentReaderLookup} from '../src/article-reader';
+import {CollectionStore, loadCollection} from '../src/collection';
+import {articleBody} from '../src/anchors';
 
 const bundled = await build({entryPoints:['src/translation-reader.ts'],bundle:true,write:false,format:'cjs',
   external:['obsidian'],platform:'node'});
@@ -72,7 +75,8 @@ test('an untranslated article opens offline, retains English learning and binds 
   range.setEnd(range.startContainer,8);
   const selection=document.getSelection()!;
   selection.addRange(range);
-  assert.deepEqual(reader.selectedEnglish(selection,true),{text:'moment',context:'A moment to think.',contextOffset:2,sidebar:true});
+  assert.deepEqual(reader.selectedEnglish(selection,true),{text:'moment',context:'A moment to think.',contextOffset:2,
+    path:article.path,source:article.source,start:2,end:8,fromReader:true});
   button('翻译全文').click();
   button('文章资料').click();
   button('Digest 全文').click();
@@ -93,6 +97,94 @@ test('an untranslated article opens offline, retains English learning and binds 
   reader.refreshNotes();
   assert.equal(reader.article,undefined);
   assert.equal(reader.wholeArticle,false);
+});
+
+test('repeated reader selections collect at the chosen occurrence and survive a saved tail and overview',async()=>{
+  const {reader,article,partial,root,document,button}=await setup();
+  const {path,source}=article;
+  const files=new Map([[path,source]]);
+  const store=new CollectionStore(loadCollection(null),{
+    read:async key=>files.get(key) ?? null,
+    update:async (key,change)=>{files.set(key,change(files.get(key) ?? null));},
+    persist:async()=>{},
+  });
+  reader.presentArticle({article,rows:partial});
+  const pick=(index:number,start:number,end:number)=>{
+    const node=root.querySelectorAll('.note-digest-reader-original')[index].firstChild!;
+    const range=document.createRange();
+    range.setStart(node,start); range.setEnd(node,end);
+    const selected=document.getSelection()!;
+    selected.removeAllRanges(); selected.addRange(range);
+    return reader.selectedEnglish(selected,true);
+  };
+  const second=pick(1,2,8);
+  assert.equal(second.start,source.lastIndexOf('moment'));
+  assert.equal(second.context,'A moment to think.');
+  const saved=await store.save(second,{translation:'片刻'},'quote','both');
+  assert.equal(saved.record.anchor.location?.start,second.start);
+  assert.equal(saved.targets.length,2);
+  assert.ok(saved.targets.every(r=>r.ok));
+  assert.ok(files.has(path)&&files.size===2);
+  const appended=files.get(path)!;
+  assert.equal(articleBody(appended),source);
+  assert.equal(readerSourceShift(article,appended),0);
+  reader.sourceChanged(path,async()=>appended);
+  await Promise.resolve();
+  assert.equal(root.querySelector('.note-digest-reader-status')!.textContent,'');
+  button('上下对照').click();
+  const first=currentReaderLookup(normalizeWordLookup(pick(0,3,7)),appended);
+  assert.equal(first.text,'moment');
+  assert.equal(first.start,2);
+  assert.equal(first.originalSelection?.start,3);
+  assert.equal(first.source,appended);
+  assert.ok(canCollectSelection(first));
+  const next=await store.save(first,{translation:'片刻'},'quote','source');
+  assert.equal(next.targets.length,1);
+  assert.ok(next.targets[0].ok);
+  assert.notEqual(next.record.id,saved.record.id);
+  const latest=files.get(path)!;
+  const receipt=overviewInsertion(latest,{...planArticleSummary(path,latest),overview:'概览'})!;
+  const shifted=currentReaderLookup(first,receipt.after);
+  assert.equal(shifted.start,receipt.length+2);
+  assert.equal(shifted.originalSelection?.start,receipt.length+3);
+  assert.equal(readerSourceShift(article,receipt.after),receipt.length);
+  assert.equal(shifted.context,first.context);
+  for (const changed of [null,latest.replace('Next.','Different.'),latest.replace('note-digest:learning','broken')]) {
+    assert.equal(readerSourceShift(article,changed),undefined);
+    assert.throws(()=>currentReaderLookup(second,changed),/修改或移动/);
+  }
+  files.set(path,latest.replace('Next.','Different.'));
+  await assert.rejects(store.save(first,{translation:'片刻'},'quote','both'),/修改或移动/);
+});
+
+test('reader maps a word past hidden notes, repeated labels and the context limit, without leaking them',async()=>{
+  const {reader,root,document}=await setup();
+  const secret='%%Private annotation%%';
+  const source='Other paragraph.\n\n'+'prefix '.repeat(200)+'word'+secret+' [word](https://test.invalid/word) **word**.';
+  const pos=source.indexOf(secret);
+  const article=planArticleSummary('Original.md',source,[{start:pos,end:pos+secret.length}]);
+  const rows=article.parts.flatMap(part=>articleTranslationParagraphs(article,part)).map(row=>({...row,translation:'译文'}));
+  reader.presentArticle({article,rows});
+  const node=Array.from(root.querySelectorAll('.note-digest-reader-original')).at(-1)!.firstChild!;
+  const text=node.textContent!;
+  const pick=(start:number,end:number)=>{
+    const range=document.createRange();
+    range.setStart(node,start); range.setEnd(node,end);
+    const selected=document.getSelection()!;
+    selected.removeAllRanges(); selected.addRange(range);
+    return reader.selectedEnglish(selected,true);
+  };
+  const at=text.lastIndexOf('word');
+  const selection=pick(at,at+4);
+  assert.equal(selection.start,source.lastIndexOf('word'));
+  assert.equal(selection.contextOffset,1200);
+  assert.ok(!/Other paragraph|annotation|invalid|译文/.test(selection.context));
+  const crosses=pick(at-5,at+4);
+  assert.equal(crosses.text,'word word');
+  assert.equal(crosses.readOnly,true);
+  assert.equal(crosses.path,article.path);
+  assert.ok(!canCollectSelection(crosses));
+  assert.equal(pick(0,500).sidebar,true);
 });
 
 test('partial coverage marks gaps in Chinese, hides them in English and never exports until complete',async()=>{

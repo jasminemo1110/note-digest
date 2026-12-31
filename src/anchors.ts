@@ -95,7 +95,7 @@ export function articleBody(source: string): string {
   return body.trimEnd();
 }
 
-function beforeLearningSection(source: string): string {
+export function beforeLearningSection(source: string): string {
   const marker = /\r?\n\r?\n<!-- note-digest:learning -->\r?\n/.exec(source);
   if (!marker) return source;
   const boundary = marker.index;
