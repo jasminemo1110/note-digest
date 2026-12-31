@@ -25,6 +25,7 @@ import { ResultCache } from './result-cache';
 import { planArticleTranslation, selectTranslationVolume, translateArticle, type ArticleTranslation, type TranslationPlan } from './article-translation';
 import { currentReaderLookup, readArticleLocally, type ArticleReading } from './article-reader';
 import { ReadingNotes, isReadingNoteText } from './reading-notes';
+import { ReaderReturn } from './reader-return';
 import { TranslationReader, READER_TYPE, firstTranslation } from './translation-reader';
 import { TranslationLibrary } from './translation-library';
 import { createTranslationNote, getTranslationRows, translationExport, type TranslationSource } from './translation-export';
@@ -48,6 +49,7 @@ export default class NoteDigestPlugin extends Plugin {
   get secretName(): string { return this.collection.secretName; }
   private generation = 0;
   private readingNotes!: ReadingNotes;
+  private readonly readerReturn = new ReaderReturn();
   private readerOpenVersion = 0;
   private readonly readerRefresh = new WeakMap<TranslationReader, number>();
   get actionVersion(): number { return this.generation; }
@@ -250,6 +252,7 @@ export default class NoteDigestPlugin extends Plugin {
     }));
   }
   onunload(): void {
+    this.readerReturn.destroy();
     this.stopped = true; this.generation++; this.removeSelectionActions();
     this.pdfJump?.abort(); this.clearPdfFlash?.();
     this.stopPdfPageTranslation();
@@ -728,6 +731,7 @@ export default class NoteDigestPlugin extends Plugin {
   }
   private refreshReadingTools(): void {
     if (this.stopped) return;
+    this.readerReturn.sync(this.app.workspace);
     const pdf = this.currentSourceFile()?.extension.toLowerCase() === 'pdf';
     for (const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       if (view instanceof DigestView) view.updatePdfPageAction(pdf);
@@ -885,6 +889,9 @@ export default class NoteDigestPlugin extends Plugin {
   async openReaderSource(target: TranslationSource | ArticleSummary, offset?: number): Promise<void> {
     try {
       const article = 'parts' in target ? target : firstTranslation(target).article;
+      const origin = this.documentLeaf();
+      const reader = origin?.view instanceof TranslationReader && origin.view.article?.path === article.path ? origin :
+        this.app.workspace.getLeavesOfType(READER_TYPE).find(({view})=>view instanceof TranslationReader && view.article === article);
       // Reading the current note is always safe. Only scroll to a paragraph we can still place.
       const current = await this.storage.read(article.path).catch(()=>null);
       if (this.stopped) return;
@@ -900,6 +907,7 @@ export default class NoteDigestPlugin extends Plugin {
         await leaf.openFile(file, {active:true, eState:line === undefined ? {} : {line}});
       }
       await workspace.revealLeaf(leaf);
+      if (reader) this.readerReturn.remember(leaf,reader);
       if (shift === undefined) new Notice('已打开当前原文。内容有变化或尚未保存，未跳到旧段落。');
     } catch (error) {
       new Notice(error instanceof Error ? error.message : '无法定位原文。');

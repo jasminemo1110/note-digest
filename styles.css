@@ -175,3 +175,8 @@
 .note-digest-profile p, .note-digest-profile li, .note-digest-profile-entry { user-select: text; line-height: 1.6; }
 .note-digest-profile-entry { padding-block: 10px; }
 .note-digest-profile-entry + .note-digest-profile-entry { border-top: 1px solid var(--background-modifier-border); }
+
+.view-header .note-digest-reader-return {
+  display: inline-flex; align-items: center; gap: 4px; width: auto; padding-inline: 6px;
+  white-space: nowrap; font-size: var(--font-ui-small);
+}
