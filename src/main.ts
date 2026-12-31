@@ -861,6 +861,7 @@ export default class NoteDigestPlugin extends Plugin {
     if (!readers.length) return;
     try {
       const whole = planArticleSummary(article.path,article.source,article.omitted);
+      whole.inlineNotes = article.inlineNotes;
       const reading = await readArticleLocally(whole,this.resultCache,this.translationLibrary,latest);
       if (this.stopped || await this.storage.read(article.path) !== article.source) return;
       for (const {view,version,before} of readers) {
@@ -1596,12 +1597,32 @@ export default class NoteDigestPlugin extends Plugin {
   }
   async insert(selection: SelectionSnapshot, translation: string, mode: 'below' | 'inline'): Promise<InsertionReceipt | undefined> {
     const receipt=await this.writeSelection(selection, current => translationInsertion(current, selection, translation, mode), '已添加到原文。');
-    if (receipt && mode==='inline') await rememberArticleInline(this.resultCache,receipt).catch(()=>{});
+    if (receipt && mode==='inline') await this.afterAnnotation(selection,receipt.after,receipt);
     return receipt;
   }
   async undoWordAnnotation(selection: SelectionSnapshot, original: SelectionSnapshot, removed: InsertionReceipt,
     kept?: {text: string; receipt: InsertionReceipt}) {
-    return this.writeSelection(selection, current => wordAnnotationRemoval(current, original, removed, kept), '已撤销括号标注。');
+    const result=await this.writeSelection(selection, current => wordAnnotationRemoval(current, original, removed, kept), '已撤销括号标注。');
+    if (result) await this.afterAnnotation(selection,result.after,result.remaining);
+    return result;
+  }
+  private async afterAnnotation(selection:SelectionSnapshot,after:string,receipt?:InsertionReceipt):Promise<void> {
+    const {path,source}=selection;
+    try {
+      if (receipt) await rememberArticleInline(this.resultCache,receipt);
+      const readers=this.app.workspace.getLeavesOfType(READER_TYPE).flatMap(({view})=>
+        view instanceof TranslationReader && view.article?.path===path && !view.article.selection ? [view] : []);
+      if (!readers.length) return;
+      // A verified write can refresh the open pages locally. Never ask for another
+      // review, retranslate, or use a different document that happens to have focus.
+      const fresh=await articleForReading(path,after,this.resultCache,async()=>undefined);
+      const file=this.app.vault.getFileByPath(path);
+      if (!fresh || !file || await this.app.vault.read(file)!==after || this.stopped) return;
+      this.translationLibrary.rebaseAnnotations(source,fresh);
+      for (const reader of readers) reader.refreshAnnotations(source,fresh);
+    } catch {
+      new Notice('原文已保存。阅读页未能同步，请从原文重新打开「阅读本文」。');
+    }
   }
   private async writeSelection<T extends {after: string}>(selection: SelectionSnapshot, change: (current: string) => T,
     success: string): Promise<T | undefined> {

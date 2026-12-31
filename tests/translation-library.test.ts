@@ -4,6 +4,11 @@ import {articleTranslationParagraphs, planArticleSummary} from '../src/article-s
 import {planArticleTranslation, selectTranslationVolume} from '../src/article-translation';
 import {changeArticleTranslation} from '../src/section-translation';
 import {TranslationLibrary} from '../src/translation-library';
+import {getTranslationRows, translationExport} from '../src/translation-export';
+import {annotatedProse, rebindReading} from '../src/reader-annotations';
+import {snapshot, translationInsertion} from '../src/core';
+import {articleForReading, rememberArticleInline} from '../src/article-scope';
+import {ResultCache} from '../src/result-cache';
 
 const source = Array.from({length: 6}, (_, i) => '## Chapter ' + i + '\n\n' + 'a '.repeat(900).trim()).join('\n\n');
 
@@ -16,6 +21,32 @@ function volumes(path = 'Article.md', text = source) {
     return state;
   });
 }
+
+test('a final word annotation stays visible in its volume and merged reader without changing either export',async()=>{
+  const library=new TranslationLibrary();
+  const path='Book.md';
+  const text=source+' word';
+  const all=volumes(path,text);
+  const last=all.at(-1)!;
+  for (const state of all) library.remember(state);
+  const cache=new ResultCache({load:()=>null,save:()=>{}});
+  const receipt=translationInsertion(text,{...snapshot(path,text,'word'),fromReader:true},'词','inline');
+  await rememberArticleInline(cache,receipt);
+  const article=(await articleForReading(path,receipt.after,cache,async()=>assert.fail('no scope review')))!;
+  library.rebaseAnnotations(text,article);
+  const current=library.savedVolume(planArticleTranslation(article),all.length-1)!;
+  assert.ok(current);
+  assert.equal(library.completed(current)?.length,all.length);
+  for (const complete of [last,all]) {
+    const original=Array.isArray(complete)?planArticleSummary(path,text):last.article;
+    const previous={article:original,rows:getTranslationRows(complete),complete};
+    const rebound=rebindReading(previous,text,article)!;
+    assert.equal(rebound.article.batch?.index,original.batch?.index);
+    assert.equal(translationExport(rebound.complete!).text,translationExport(complete).text);
+    assert.equal(annotatedProse(rebound.article,rebound.rows.at(-1)!)?.[0].annotation,'（词）');
+    assert.equal(rebindReading(previous,'other body',article),undefined);
+  }
+});
 
 test('independent volumes are collected once each and returned in source order only when complete',()=>{
   const library = new TranslationLibrary();

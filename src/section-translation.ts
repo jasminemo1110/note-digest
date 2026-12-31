@@ -118,6 +118,7 @@ function applyTranslationEdits(article: ArticleSummary, edits: TranslationEdit[]
   }
   return {...article, source: after, selection, parts: article.parts.map(rebase),
     ...(article.omitted && {omitted:article.omitted.map(rebase)}),
+    ...(article.inlineNotes && {inlineNotes:article.inlineNotes.map(rebase)}),
     ...(article.supplements && {supplements: article.supplements.map(rebase)})};
 }
 

@@ -325,7 +325,7 @@ export class DigestView extends ItemView {
         bilingual.createEl('p',{text:paragraph.source,cls:'note-digest-original'});
         bilingual.createEl('p',{text:paragraph.translation,cls:'note-digest-result'});
         this.claudianContexts.set(bilingual, {source:result.paragraphs ? paragraph.source : this.sourceContext(selection)});
-        if (!article || article.fromReader) continue;
+        if (!article || (article.fromReader && (article.fromReader==='excerpt' || !canCollectSelection(article) || result.paragraphs))) continue;
         const insertRange = 'start' in paragraph ? {...article,text:paragraph.source,start:paragraph.start,end:paragraph.end} : article;
         this.renderInsertButtons(pair,insertRange,paragraph.translation,revision,receipt=>{
           const updated=rebaseSelectionAfterInsertion(article,receipt);
@@ -391,7 +391,7 @@ export class DigestView extends ItemView {
     const original = lookup.createEl('h3', {text:word, cls:'note-digest-original'});
     this.claudianContexts.set(original, context);
     let target: SelectionSnapshot | undefined;
-    if ('source' in selection && !selection.fromReader) {
+    if ('source' in selection && (!selection.fromReader || (selection.fromReader===true && canCollectSelection(selection)))) {
       const raw = selection.source.slice(selection.start, selection.end);
       if (raw.trim() === word) {
         const start = selection.start + raw.length - raw.trimStart().length;
@@ -422,7 +422,8 @@ export class DigestView extends ItemView {
           });
         return;
       }
-      const button = row.createEl('button', {text:'在选区后加括号', attr:{'aria-label':`在选区后加括号（${label}）`}});
+      const action = range.fromReader ? '在原文加括号' : '在选区后加括号';
+      const button = row.createEl('button', {text:action, attr:{'aria-label':`${action}（${label}）`}});
       try { translationInsertion(range.source, range, text, 'inline'); }
       catch (error) {
         button.disabled = true;
@@ -996,10 +997,11 @@ export class DigestView extends ItemView {
   private renderInsertButtons(parent: HTMLElement, selection: SelectionSnapshot, translation: string, revision: number, onInserted: (receipt: InsertionReceipt) => void): void {
     let writes: HTMLElement | undefined;
     for (const [label,mode] of [['添加到原文下方','below'],['在选区后加括号','inline']] as const) {
+      if (selection.fromReader && mode==='below') continue;
       try { translationInsertion(selection.source, selection, translation, mode); }
       catch { continue; }
       writes ??= parent.createDiv({cls:'note-digest-actions note-digest-insert'});
-      const button = writes.createEl('button', {text:label});
+      const button = writes.createEl('button', {text:selection.fromReader?'在原文加括号':label});
       this.bindSourceWrite(button, revision, () => this.plugin.insert(selection, translation, mode), onInserted);
     }
     if (!writes) parent.createEl('p',{text:'无法安全插入，译文保留在侧栏。',cls:'note-digest-muted'});

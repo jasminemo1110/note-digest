@@ -1,5 +1,5 @@
 import { sectionTranslationRanges } from './anchors';
-import { articleTranslationParagraphs, planArticleSummary, readerSourceShift, rebaseAfterOverview } from './article-summary';
+import { articleTranslationParagraphs, planArticleSummary, readerSourceShift, rebaseAfterOverview, type ArticleSummary } from './article-summary';
 import type { InsertionReceipt } from './core';
 import { articleTranslationFinished, planArticleTranslation, selectTranslationVolume,
   type ArticleTranslation, type TranslationPlan } from './article-translation';
@@ -17,7 +17,7 @@ function volumeOf({article}: ArticleTranslation) {
 
 function bookFor({article}: ArticleTranslation): Book | undefined {
   try {
-    const plan = planArticleTranslation(planArticleSummary(article.path, article.source, article.omitted));
+    const plan = planArticleTranslation({...planArticleSummary(article.path, article.source, article.omitted),inlineNotes:article.inlineNotes});
     if (plan.volumes.length === article.batch?.total) return {plan, volumes:new Map()};
   } catch {
     // An obsolete plan must not interfere with reading or saving the current volume.
@@ -25,9 +25,10 @@ function bookFor({article}: ArticleTranslation): Book | undefined {
 }
 
 /** Reconstruct labels and positions locally. Repeated text must still match its original location. */
-function checkedVolume(state: ArticleTranslation, plan: TranslationPlan, rebase = false) {
-  const batch = volumeOf(state);
-  if (!batch || batch.total !== plan.volumes.length || state.regeneratePending?.length || !articleTranslationFinished(state)) return;
+export function checkedVolume(state: ArticleTranslation, plan: TranslationPlan, rebase = false) {
+  const batch = state.article.batch ? volumeOf(state) : {index:0,total:1};
+  if (state.article.selection || state.article.path !== plan.article.path || !batch ||
+      batch.total !== plan.volumes.length || state.regeneratePending?.length || !articleTranslationFinished(state)) return;
   const fresh = selectTranslationVolume(plan, batch.index);
   if (fresh.article.parts.length !== state.article.parts.length) return;
   for (const [i, part] of fresh.article.parts.entries()) {
@@ -164,17 +165,26 @@ export class TranslationLibrary {
         readerSourceShift(original.plan.article,receipt.after) !== receipt.length) return;
     try {
       const shifted = rebaseAfterOverview(original.plan.article, receipt);
-      const plan = planArticleTranslation(planArticleSummary(shifted.path,shifted.source,shifted.omitted));
-      const next:Book = {plan, volumes:new Map()};
-      for (const [index, state] of original.volumes) {
-        const volume = checkedVolume(state,plan,true);
-        if (!volume) return;
-        next.volumes.set(index,volume);
-      }
-      this.store(next);
+      this.rebuild(original,{...planArticleSummary(shifted.path,shifted.source,shifted.omitted),inlineNotes:shifted.inlineNotes});
     } catch {
       // An invalidated plan must never turn a completed note write into a failed save.
     }
+  }
+
+  rebaseAnnotations(before:string, article:ArticleSummary):void {
+    const book = this.books.get(article.path);
+    if (book && readerSourceShift(book.plan.article,before) !== undefined) this.rebuild(book,article);
+  }
+
+  private rebuild(original:Book, article:ArticleSummary):void {
+    const plan=planArticleTranslation(article);
+    const next:Book = {plan, volumes:new Map()};
+    for (const [index, state] of original.volumes) {
+      const volume = checkedVolume(state,plan,true);
+      if (!volume) return;
+      next.volumes.set(index,volume);
+    }
+    this.store(next);
   }
 
   /** Only called with both sides of a successfully committed plugin write. */

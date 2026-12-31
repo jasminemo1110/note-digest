@@ -17,6 +17,7 @@ export interface ArticleSummary {
   path: string;
   source: string;
   omitted?: ArticlePart[];
+  inlineNotes?: ArticlePart[];
   selection?: SelectionSnapshot | SidebarSelection;
   parts: ArticlePart[];
   supplements?: ArticleSupplement[];
@@ -334,6 +335,7 @@ export function rebaseAfterOverview(article: ArticleSummary, receipt: InsertionR
     return {...article, source: receipt.after, parts: article.parts.map(shift),
       ...(article.supplements && {supplements: article.supplements.map(shift)}),
       ...(article.omitted && {omitted:article.omitted.map(shift)}),
+      ...(article.inlineNotes && {inlineNotes:article.inlineNotes.map(shift)}),
       ...(article.batches && {batches:article.batches.map(batch=>({...batch,parts:batch.parts.map(shift)}))}),
       selection: selection && 'path' in selection ? rebaseSelectionAfterInsertion(selection, receipt) ?? selection : selection};
   }

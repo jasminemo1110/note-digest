@@ -8,6 +8,7 @@ import { isLongSelection, type ParagraphTranslation } from './reading-layout';
 import { canCollectSelection, type SelectionSnapshot, type SidebarSelection } from './core';
 import { mapProseRange } from './markdown-source';
 import { sidebarSelection } from './reading-actions';
+import { annotatedProse, rebindReading } from './reader-annotations';
 
 export const READER_TYPE = 'note-digest-reader';
 export type ReaderMode = 'original' | 'columns' | 'stacked' | 'chinese';
@@ -49,6 +50,7 @@ export class TranslationReader extends ItemView {
   private revision = 0;
   private buttons = new Map<ReaderMode,HTMLButtonElement>();
   private originals = new WeakMap<HTMLElement,ParagraphTranslation>();
+  private rows:ParagraphTranslation[] = [];
   constructor(leaf: WorkspaceLeaf, private plugin: NoteDigestPlugin) { super(leaf); }
   get article(): ArticleSummary | undefined { return this.displayed; }
   get completedArticle(): ArticleTranslation | undefined {
@@ -67,6 +69,7 @@ export class TranslationReader extends ItemView {
   async onClose(): Promise<void> {
     this.target = this.displayed = this.notes = this.mode = undefined;
     this.scroll = this.status = undefined;
+    this.rows = [];
     this.buttons.clear();
     this.contentEl.empty();
   }
@@ -111,10 +114,11 @@ export class TranslationReader extends ItemView {
     prefix.selectNodeContents(paragraph);
     prefix.setEnd(range.startContainer,range.startOffset);
     const offset = prefix.toString().length;
-    const {text,context,contextOffset} = lookup;
+    const {text} = lookup;
     if (paragraph.textContent !== row.source || row.source.slice(offset,offset+text.length) !== text) return;
-    const result: SelectionSnapshot = {fromReader:true, path:article.path, source:article.source,
-      text, context:context || text, contextOffset, start:-1, end:-1};
+    const contextStart=Math.max(0,offset-1200);
+    const result: SelectionSnapshot = {fromReader:article.selection?'excerpt':true, path:article.path, source:article.source,
+      text, context:row.source.slice(contextStart,offset+text.length+1200), contextOffset:offset-contextStart, start:-1, end:-1};
     const projection = sectionSource(article,row);
     const span = mapProseRange(projection.text,row.source,offset,text);
     if (span) {
@@ -131,6 +135,11 @@ export class TranslationReader extends ItemView {
   presentArticle(reading: ArticleReading): void {
     this.render(reading.article, reading.rows, reading.complete);
   }
+  refreshAnnotations(before:string,fresh:ArticleSummary):void {
+    if (!this.displayed) return;
+    const next=rebindReading({article:this.displayed,rows:this.rows,complete:this.target},before,fresh);
+    if (next) this.render(next.article,next.rows,next.complete,true);
+  }
   refreshNotes(): void {
     if (!this.notes || !this.displayed) return;
     const label = this.plugin.readingNoteLabel(this.displayed.path);
@@ -141,17 +150,19 @@ export class TranslationReader extends ItemView {
     return width > 0 && width < 640 ? 'stacked' : 'columns';
   }
 
-  private render(article: ArticleSummary, rows: ParagraphTranslation[], complete?: TranslationSource): void {
+  private render(article: ArticleSummary, rows: ParagraphTranslation[], complete?: TranslationSource, sameRows=false): void {
     const el = this.contentEl;
     const translated = rows.filter(row => row.translation.trim()).length;
     const target = translated && translated === rows.length ? complete : undefined;
     const sameScope = this.displayed?.path === article.path && scope(this.target) === scope(target);
     const shift = sameScope && this.displayed ? readerSourceShift(this.displayed,article.source) : undefined;
-    const anchor = shift !== undefined && this.scroll && this.scroll.scrollTop > 0 ? visiblePair(this.scroll) : undefined;
+    const anchor = (sameRows || shift !== undefined) && this.scroll && this.scroll.scrollTop > 0 ? visiblePair(this.scroll) : undefined;
+    const priorScroll = this.scroll?.scrollTop;
     const offset = anchor && shift !== undefined ? Number(anchor.pair.dataset.start) + shift : undefined;
     // Original-only articles open bilingually on first translation. Later updates retain a chosen layout.
     const keepMode = sameScope && this.buttons.size > 0 ? this.mode : undefined;
     this.target = target;
+    this.rows = rows;
     this.displayed = article;
     this.notes = undefined;
     this.buttons.clear();
@@ -191,9 +202,19 @@ export class TranslationReader extends ItemView {
       const pair = body.createDiv({cls:'note-digest-reader-pair'});
       pair.dataset.index = String(index);
       pair.dataset.start = String(start);
-      if (offset !== undefined && start <= offset && offset < end) anchored = pair;
+      if (sameRows && anchor ? index===Number(anchor.pair.dataset.index) :
+          offset !== undefined && start <= offset && offset < end) anchored = pair;
       const original = pair.createEl('p',{cls:'note-digest-reader-original',text:source,attr:{lang:'en'}});
       this.originals.set(original,rows[index]);
+      const spans=annotatedProse(article,rows[index]);
+      if (spans) {
+        original.replaceChildren();
+        for (const {text,annotation} of spans) {
+          original.append(text);
+          if (annotation) original.createEl('span',{cls:'note-digest-reader-annotation',
+            attr:{'data-annotation':annotation,'aria-label':annotation}});
+        }
+      }
       if (translation.trim()) {
         pair.createEl('p',{cls:'note-digest-reader-translation',text:translation,attr:{lang:'zh-CN'}});
       } else if (translated) {
@@ -202,6 +223,7 @@ export class TranslationReader extends ItemView {
     });
     this.switchMode(translated ? keepMode ?? this.comparisonMode() : 'original', true);
     if (anchor && anchored) alignPair(scroll,anchored,anchor.gap);
+    else if (sameRows && priorScroll) scroll.scrollTop=priorScroll;
   }
 
   private renderActions(tools: HTMLElement): void {

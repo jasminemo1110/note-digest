@@ -5,8 +5,9 @@ import {articleTranslationParagraphs,overviewInsertion,planArticleSummary,sectio
 import {planArticleTranslation,selectTranslationVolume,translateArticle,articleTranslationFinished} from '../src/article-translation';
 import {changeArticleTranslation,changeSectionTranslation} from '../src/section-translation';
 import {ResultCache} from '../src/result-cache';
-import {snapshot,translationInsertion} from '../src/core';
+import {snapshot,translationInsertion,wordAnnotationRemoval} from '../src/core';
 import {LEARNING_BOUNDARY} from '../src/anchors';
+import {withReadingLink} from '../src/reading-links';
 import type {Transport} from '../src/provider';
 
 const path = 'Example.md';
@@ -78,6 +79,92 @@ test('an inline receipt is local, keeps a terminal annotation next to the word a
   assert.deepEqual(calls,[[raw]]);
   assert.ok(saved.state.article.source.startsWith(receipt.after+'\n\n<!--'));
   assert.equal((await changeArticleTranslation(saved.state,true)).state.article.source,receipt.after);
+});
+
+test('confirmed IPA and glosses survive reopening, nearby insertions, generated links and translation blocks',async()=>{
+  const data=new Map<string,unknown>();
+  const c=cache(data);
+  const raw='First word.\n\nThey had agency（作者原注）.\n\n私人笔记';
+  const before=await read(raw,c,async items=>{
+    assert.deepEqual(items.map(i=>i.text),['（作者原注）','私人笔记']);
+    return [true,false];
+  });
+  const add=async(source:string,word:string,value:string)=>{
+    const receipt=translationInsertion(source,snapshot(path,source,word),value,'inline');
+    await rememberArticleInline(c,receipt);
+    return receipt.after;
+  };
+  const visible=(article:typeof before)=>article.inlineNotes?.map(({start,end})=>article.source.slice(start,end));
+  const ipa=await add(raw,'agency','/ˈeɪdʒənsi/');
+  assert.deepEqual(visible(await read(ipa,cache(data))),['（/ˈeɪdʒənsi/）']);
+  const both=await add(ipa,'agency','能动性');
+  const adjacent=await add(both,'had','拥有');
+  const all=await add(adjacent,'word','/wɜːd/');
+  assert.doesNotMatch(JSON.stringify([...data]),/能动性|作者原注|agency|私人笔记|wɜːd/);
+  const linked=withReadingLink(all,0,'a'.repeat(32),'Reading notes.md','阅读笔记');
+  const updated=overviewInsertion(linked,{...body(linked),overview:'摘要'})!.after+LEARNING_BOUNDARY+'Vocabulary';
+  const expected=['（/wɜːd/）','（拥有）','（能动性）','（/ˈeɪdʒənsi/）'];
+  const restored=await read(updated,cache(data));
+  assert.deepEqual(visible(restored),expected);
+  assert.equal(sectionSource(restored,restored.parts[0]).text,sectionSource(before,before.parts[0]).text);
+  const {calls,run}=translate();
+  const saved=await changeArticleTranslation(await run(restored),false);
+  assert.deepEqual(calls,[['First word.','They had agency（作者原注）.']]);
+  const reopened=await read(saved.state.article.source,cache(data));
+  assert.deepEqual(visible(reopened),expected);
+  await run(reopened);
+  assert.equal(calls.length,1);
+});
+
+test('undoing either of two annotations restores only the remaining confirmed span',async()=>{
+  const c=cache();
+  const selected=snapshot(path,original,'agency');
+  const ipa=translationInsertion(original,selected,'/ˈeɪdʒənsi/','inline');
+  const gloss=translationInsertion(ipa.after,snapshot(path,ipa.after,'agency'),'释义','inline');
+  await rememberArticleInline(c,ipa);
+  await rememberArticleInline(c,gloss);
+  for (const [removed,kept,text] of [[ipa,gloss,'释义'],[gloss,ipa,'/ˈeɪdʒənsi/']] as const) {
+    const undone=wordAnnotationRemoval(gloss.after,selected,removed,{text,receipt:kept});
+    await rememberArticleInline(c,undone.remaining!);
+    const article=await read(undone.after,c);
+    assert.deepEqual(article.inlineNotes?.map(r=>undone.after.slice(r.start,r.end)),['（'+text+'）']);
+    assert.equal(sectionSource(article,article.parts[0]).text,original);
+  }
+  assert.equal((await read(original,c)).inlineNotes,undefined);
+});
+
+test('unknown IPA, handwritten brackets and damaged or stale receipts never become display annotations',async()=>{
+  const data=new Map<string,unknown>();
+  const c=cache(data);
+  const raw='A word（/a/） appears twice. A word（/a/）.';
+  const receipt=translationInsertion(raw,snapshot(path,raw,'appears'),'/a/','inline');
+  await rememberArticleInline(c,{...receipt,before:raw+' changed'});
+  assert.equal((await read(receipt.after,c)).inlineNotes,undefined);
+  await rememberArticleInline(c,receipt);
+  assert.deepEqual((await read(receipt.after,c)).inlineNotes,[{start:receipt.offset,end:receipt.offset+receipt.length}]);
+  const mixed=receipt.after+'（手写）';
+  const review=await read(mixed,c,async items=>{
+    assert.deepEqual(items.map(item=>item.text),['（手写）']);
+    return [false];
+  });
+  assert.equal(review.inlineNotes,undefined);
+  assert.equal(sectionSource(review,review.parts[0]).text,receipt.after);
+  assert.equal((await articleForReading('Other.md',receipt.after,c,noReview))!.inlineNotes,undefined);
+  const entries=data.get('note-digest-results-v1') as [string,{ranges?:{start:number;end:number}[]}][];
+  const positions=entries.find(([,v])=>v.ranges)![1].ranges!;
+  positions[0]={start:raw.indexOf('（'),end:raw.indexOf('）')+1};
+  assert.equal((await read(receipt.after,cache(data))).inlineNotes,undefined);
+});
+
+test('confirmed annotations inside a private paragraph stay private and reuse the previous review',async()=>{
+  const c=cache();
+  const raw='An essay.\n\n私人想法 about agency.\n\nNext paragraph.';
+  await read(raw,c,async()=>[false]);
+  const receipt=translationInsertion(raw,snapshot(path,raw,'agency'),'能动性','inline');
+  await rememberArticleInline(c,receipt);
+  const article=await read(receipt.after,c);
+  assert.equal(article.inlineNotes,undefined);
+  assert.doesNotMatch(sectionSource(article,article.parts[0]).text,/私人|agency|能动性/);
 });
 
 test('a moved or deleted overview can be rebuilt but changed claims, numbers and paragraph order are rejected',async()=>{

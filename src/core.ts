@@ -4,8 +4,8 @@ export type SourceLanguage = 'en' | 'ja';
 export type Action = 'translate' | 'explain' | 'summarize';
 export interface SelectionSnapshot {
   path: string; source: string; text: string; start: number; end: number; context: string; readOnly?: true;
-  /** A reader lookup can be collected, but does not offer inline edits to the article. */
-  fromReader?: true;
+  /** A reader lookup stays bound to its source, even with the companion editor focused. */
+  fromReader?: true | 'excerpt';
   contextOffset?: number;
   originalSelection?: SelectionSnapshot;
 }
@@ -331,6 +331,9 @@ function hasInlineAnnotation(source: string, offset: number, annotation: string)
 /** A receipt describes only the exact insertion that passed the atomic source check. */
 export function translationInsertion(current: string, selection: SelectionSnapshot, translation: string, mode: 'below'|'inline'): InsertionReceipt {
   if (current !== selection.source) throw new Error('原文已修改，请重新选择并生成，避免插错位置。');
+  if (selection.fromReader && (selection.fromReader==='excerpt' || mode!=='inline' || !canCollectSelection(selection))) {
+    throw new Error('请在整篇或分篇阅读页选择可定位的英文。');
+  }
   if (selection.readOnly || !Number.isInteger(selection.start) || !Number.isInteger(selection.end) ||
       selection.start < 0 || selection.end <= selection.start || selection.end > articleBody(current).length) {
     throw new Error('无法确认选区在原文中的位置。');

@@ -287,6 +287,11 @@ function inlineTarget(source: string, children: PhrasingContent[], selection: So
       else if (selection.end === bounds.end) textOffset = node.value.length;
       // A previous annotation can contain Markdown escapes after the selected word.
       else if (!/[&\\]$/.test(prefix) && node.value.startsWith(prefix)) textOffset = offset;
+      // An earlier IPA annotation can contain escaped dots. The unchanged tail
+      // locates a later word; the final Markdown tree must still match exactly.
+      else if (source.slice(selection.start,selection.end) && node.value.endsWith(source.slice(selection.start,bounds.end))) {
+        textOffset = node.value.length - (bounds.end - selection.end);
+      }
       else if (normalized(raw) === normalized(node.value) && !/[ \t\r\n]/.test(raw[offset - 1] ?? '')) {
         const match = [...node.value.matchAll(/[ \t\r\n]+|[^ \t\r\n]/g)][normalized(prefix).length - 1];
         if (match) textOffset = match.index + match[0].length;

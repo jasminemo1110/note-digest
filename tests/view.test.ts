@@ -4,6 +4,9 @@ import {JSDOM} from 'jsdom';
 import {build} from 'esbuild';
 import {normalizeWordLookup,readingSnapshot,snapshot,translationInsertion,wordAnnotationRemoval,type DigestResult,type InsertionReceipt,type PdfSelection,type SelectionSnapshot} from '../src/core';
 import {proseText} from '../src/markdown-source';
+import {articleForReading,rememberArticleInline} from '../src/article-scope';
+import {ResultCache} from '../src/result-cache';
+import {translationExport} from '../src/translation-export';
 import {articleTranslationParagraphs,overviewInsertion,planArticleSummary,rebaseAfterOverview,savedOverviewRange,sectionAt,selectDigestBatch} from '../src/article-summary';
 import {planArticleTranslation,selectTranslationVolume} from '../src/article-translation';
 import {TranslationLibrary} from '../src/translation-library';
@@ -980,7 +983,7 @@ test('reader switches the same pairs among three modes, isolates English lookups
   assert.equal(root.children.length,0);
 });
 
-test('the reader offers the ordinary learning destinations for translations and explanations without inline writes',async()=>{
+test('the reader offers ordinary learning destinations and never writes from a lookup alone',async()=>{
   const {reader,document,button,state,rows,calls,view}=readerFixture();
   await reader.onOpen();
   reader.present(state,rows);
@@ -1004,6 +1007,7 @@ test('the reader offers the ordinary learning destinations for translations and 
     assert.equal(target.value,'both');
     assert.equal(document.querySelector<HTMLSelectElement>('[aria-label="收藏分类"]')!.value,category);
     assert.doesNotMatch(view.contentEl.textContent,/临时选区|在选区后加括号|无法确认选区/);
+    if (mode==='translate') assert.ok(button('在原文加括号'));
     assert.equal(calls.length,0);
     target.value=destination;
     await button('保存').onclick!(new (domEvent(document))('click') as any);
@@ -1014,6 +1018,77 @@ test('the reader offers the ordinary learning destinations for translations and 
   assert.deepEqual(Array.from(target.options,o=>o.value),['note']);
   assert.match(view.contentEl.textContent,/无法确认选区/);
   assert.equal(calls.length,0);
+});
+
+test('reader annotates the original only on click, keeps English clean and undoes either item without losing the translation',async()=>{
+  for (const full of [true,false]) {
+    const {reader,document,button,state,rows,view,plugin}=readerFixture();
+    await reader.onOpen();
+    if (full) reader.present(state,rows);
+    else reader.presentArticle({article:state.article,rows:[rows[0],{...rows[1],translation:''}]});
+    button('上下对照').click();
+    const cache=new ResultCache({load:()=>null,save:()=>{}});
+    const {source,path}=state.article;
+    let written=source;
+    const refresh=async(after:string,receipt?:InsertionReceipt)=>{
+      if (receipt) await rememberArticleInline(cache,receipt);
+      const fresh=await articleForReading(path,after,cache,async()=>assert.fail('must not ask for another review'));
+      reader.refreshAnnotations(written,fresh);
+      written=after;
+      assert.equal(reader.article.source,written);
+      assert.equal(reader.contentEl.dataset.mode,'stacked');
+      if (full) assert.equal(translationExport(reader.target).text,translationExport(state).text);
+      else assert.equal(reader.contentEl.querySelectorAll('.note-digest-reader-missing').length,1);
+    };
+    Object.assign(plugin,{
+      insert:async(selection:SelectionSnapshot,text:string,mode:'inline')=>{
+        assert.equal(mode,'inline');
+        const receipt=translationInsertion(written,selection,text,mode);
+        await refresh(receipt.after,receipt);
+        return receipt;
+      },
+      undoWordAnnotation:async(_:SelectionSnapshot,original:SelectionSnapshot,receipt:InsertionReceipt,kept?:{text:string;receipt:InsertionReceipt})=>{
+        const result=wordAnnotationRemoval(written,original,receipt,kept);
+        await refresh(result.after,result.remaining);
+        return result;
+      },
+    });
+    const pick=(i:number,text:string)=>{
+      const p=document.querySelectorAll('.note-digest-reader-original')[i];
+      const node=Array.from(p.childNodes).find(n=>n.textContent?.includes(text))!;
+      const start=node.textContent!.indexOf(text);
+      const range=document.createRange();
+      range.setStart(node,start);range.setEnd(node,start+text.length);
+      const live=document.getSelection()!;
+      live.removeAllRanges();live.addRange(range);
+      return reader.selectedEnglish(live,true);
+    };
+    const badges=()=>Array.from(document.querySelectorAll<HTMLElement>('.note-digest-reader-annotation'),e=>e.dataset.annotation);
+    const click=async(b:HTMLButtonElement)=>{
+      assert.equal(b.disabled,false);
+      await b.onclick!(new (domEvent(document))('click') as any);
+    };
+    const add=(label:string)=>document.querySelector<HTMLButtonElement>(`button[aria-label="在原文加括号（${label}）"]`)!;
+    view.render(pick(0,'simple'),{translation:'简单的',wordPronunciation:{uk:'/sɪm.pəl/',us:'/sɪm.pəl/'}});
+    assert.equal(written,source);
+    await click(add('音标'));
+    assert.deepEqual(badges(),['（/sɪm.pəl/）']);
+    await click(add('含义'));
+    assert.deepEqual(badges(),['（简单的）','（/sɪm.pəl/）']);
+    assert.equal(pick(0,'paragraph').context,'A simple paragraph.');
+    assert.equal(pick(0,'paragraph').start,written.indexOf('paragraph'));
+    assert.match(translationInsertion(written,pick(0,'paragraph'),'段落','inline').after,/paragraph（段落）/);
+    assert.equal(pick(1,'Read').start,written.indexOf('Read'));
+    await click(button(full?'撤销音标':'撤销含义'));
+    assert.deepEqual(badges(),full?['（简单的）']:['（/sɪm.pəl/）']);
+    await click(button(full?'撤销含义':'撤销音标'));
+    assert.deepEqual(badges(),[]);
+    assert.equal(written,source);
+    view.render(pick(0,'simple paragraph'),{translation:'简单的段落'});
+    assert.ok(!button('添加到原文下方'));
+    await click(button('在原文加括号'));
+    assert.deepEqual(badges(),['（简单的段落）']);
+  }
 });
 
 test('reader changes layout around the first visible pair and can still switch to columns in a small pane',async()=>{

@@ -74,6 +74,7 @@ export function selectTranslationVolume(plan: TranslationPlan, index = 0): Artic
   const {parts, label, words, batches, paragraphCounts} = volume;
   const article: ArticleSummary = {path, source, parts, sections: [], ...(selection && {selection}),
     ...(plan.article.omitted && {omitted:plan.article.omitted}),
+    ...(plan.article.inlineNotes && {inlineNotes:plan.article.inlineNotes}),
     ...(plan.volumes.length > 1 && {batch: {index, total: plan.volumes.length, label}})};
   return {article, words, batches, paragraphCounts, translations: parts.map(() => null), failures: {}};
 }
